@@ -54,8 +54,31 @@ Panels come from two places:
   identical to upstream). Rebuild after changing it.
 
 ```json
-[{ "id": "dashboard", "label": "Dashboard", "url": "http://127.0.0.1:3000/" }]
+[
+  { "id": "dashboard", "label": "Dashboard", "url": "http://127.0.0.1:3000/" },
+  { "source": "http://127.0.0.1:47330/<token>/panels" }
+]
 ```
+
+A `source` entry is an address that answers with a list of panels. It is read while the app
+runs, every 30 seconds and whenever the window gets focus, so panels from it come and go without
+a rebuild. A panel whose name is already taken is left out.
+
+### Plugins
+
+`fork/panel-bridge/bridge.mjs` is such a source. It reads Antigravity-style plugins, folders
+under `~/.gemini/config/plugins` with an `mcp_config.json`, and serves each tool that carries an
+MCP Apps page as a local web page. Installing a plugin is putting its folder there; the bridge
+reads the folders again each time the list is asked for. One bridge serves every plugin, and a
+plugin's own server starts when its panel is first opened.
+
+```console
+node fork/panel-bridge/bridge.mjs --print   # the address to put in "source"
+node fork/panel-bridge/bridge.mjs           # run it; it must be running for the panels to load
+```
+
+The bridge listens on this computer only. Every address starts with a random token kept in
+`~/.t3/panel-bridge/token`, because a panel can run the plugin's tools.
 
 Pages on this computer load in a frame. Other pages load in the desktop app's webview, since
 many sites refuse to be framed; they keep their own sign-in, separate from the built-in browser.

@@ -1,7 +1,6 @@
 /* oxlint-disable t3code/no-untranslated-copy -- fork-only feature; panel labels are the user's own */
-// Fork-only: pinned web panels. Each panel is a row at the top of the sidebar that shows a web
-// page over the main area. Panels come from `./pinnedPanels.local.json` (build time, not
-// committed; see `fork/README.md`) and from the "Add panel" row (kept in this browser's storage).
+// Fork-only: pinned web panels, rows at the top of the sidebar that show a web page over the main
+// area. `fork/README.md` says where panels come from.
 // Keep everything in this file: upstream files only render the two exports, so merges stay clean.
 import { useLocation } from "@tanstack/react-router";
 import { PanelsTopLeftIcon, PlusIcon, RotateCwIcon, Trash2Icon, XIcon } from "lucide-react";
@@ -46,9 +45,16 @@ function parsePanels(entries: unknown, userAdded: boolean): PinnedPanel[] {
 const localConfigModules = import.meta.glob<{ default?: unknown }>("./pinnedPanels.local.json", {
   eager: true,
 });
-const BUILT_IN_PANELS = Object.values(localConfigModules).flatMap((module) =>
-  parsePanels(module.default, false),
+const localConfigEntries = Object.values(localConfigModules).flatMap((module) =>
+  Array.isArray(module.default) ? (module.default as unknown[]) : [],
 );
+const BUILT_IN_PANELS = parsePanels(localConfigEntries, false);
+/** Addresses that answer with a list of panels, such as `fork/panel-bridge`. */
+const PANEL_SOURCES = localConfigEntries.flatMap((entry) => {
+  const source = typeof entry === "object" && entry !== null ? (entry as { source?: unknown }).source : null;
+  return typeof source === "string" && /^https?:\/\//.test(source) ? [source] : [];
+});
+const SOURCE_REFRESH_MS = 30_000;
 
 function readUserPanels(): PinnedPanel[] {
   try {
@@ -58,9 +64,23 @@ function readUserPanels(): PinnedPanel[] {
   }
 }
 
-function withoutDuplicateIds(panels: ReadonlyArray<PinnedPanel>): ReadonlyArray<PinnedPanel> {
-  const seen = new Set<string>();
-  return panels.filter((panel) => !seen.has(panel.id) && seen.add(panel.id));
+/** Earlier panels win, by ID and by name: a plugin must not double a panel already listed. */
+function withoutDuplicates(panels: ReadonlyArray<PinnedPanel>): ReadonlyArray<PinnedPanel> {
+  const ids = new Set<string>();
+  const labels = new Set<string>();
+  return panels.filter((panel) => {
+    if (ids.has(panel.id) || labels.has(panel.label)) return false;
+    ids.add(panel.id);
+    labels.add(panel.label);
+    return true;
+  });
+}
+
+let sourcePanels: ReadonlyArray<PinnedPanel> = [];
+let userPanels: ReadonlyArray<PinnedPanel> = typeof window === "undefined" ? [] : readUserPanels();
+
+function allPanels(): ReadonlyArray<PinnedPanel> {
+  return withoutDuplicates([...BUILT_IN_PANELS, ...sourcePanels, ...userPanels]);
 }
 
 interface PanelState {
@@ -75,11 +95,7 @@ const SERVER_STATE: PanelState = { panels: [], activeId: null, openedIds: [] };
 let panelState: PanelState =
   typeof window === "undefined"
     ? SERVER_STATE
-    : {
-        panels: withoutDuplicateIds([...BUILT_IN_PANELS, ...readUserPanels()]),
-        activeId: null,
-        openedIds: [],
-      };
+    : { panels: allPanels(), activeId: null, openedIds: [] };
 const listeners = new Set<() => void>();
 
 function setPanelState(next: PanelState) {
@@ -99,8 +115,19 @@ function setActivePanel(id: string | null) {
   });
 }
 
+/** Publishes the panel list again, closing a panel that is no longer in it. */
+function publishPanels() {
+  const panels = allPanels();
+  const stillThere = (id: string) => panels.some((panel) => panel.id === id);
+  setPanelState({
+    panels,
+    activeId: panelState.activeId !== null && stillThere(panelState.activeId) ? panelState.activeId : null,
+    openedIds: panelState.openedIds.filter(stillThere),
+  });
+}
+
 function setUserPanels(update: (panels: ReadonlyArray<PinnedPanel>) => PinnedPanel[]) {
-  const userPanels = update(panelState.panels.filter((panel) => panel.userAdded));
+  userPanels = update(userPanels);
   try {
     localStorage.setItem(
       USER_PANELS_STORAGE_KEY,
@@ -109,13 +136,32 @@ function setUserPanels(update: (panels: ReadonlyArray<PinnedPanel>) => PinnedPan
   } catch {
     // Storage can be full or blocked; the panel still works until the window reloads.
   }
-  const panels = withoutDuplicateIds([...BUILT_IN_PANELS, ...userPanels]);
-  const stillThere = (id: string) => panels.some((panel) => panel.id === id);
-  setPanelState({
-    panels,
-    activeId: panelState.activeId !== null && stillThere(panelState.activeId) ? panelState.activeId : null,
-    openedIds: panelState.openedIds.filter(stillThere),
-  });
+  publishPanels();
+}
+
+async function refreshSourcePanels() {
+  const lists = await Promise.all(
+    PANEL_SOURCES.map(async (source) => {
+      try {
+        const response = await fetch(source);
+        return response.ok ? parsePanels(await response.json(), false) : null;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  // A source that did not answer keeps the panels it gave last time.
+  if (lists.some((list) => list === null)) return;
+  const next = lists.flatMap((list) => list ?? []);
+  const same =
+    next.length === sourcePanels.length &&
+    next.every((panel, index) => {
+      const previous = sourcePanels[index];
+      return previous?.id === panel.id && previous.label === panel.label && previous.url === panel.url;
+    });
+  if (same) return;
+  sourcePanels = next;
+  publishPanels();
 }
 
 function subscribe(listener: () => void) {
@@ -209,6 +255,18 @@ function AddPanelForm({ onDone }: { readonly onDone: () => void }) {
 export function PinnedPanelSidebarItems() {
   const { panels, activeId } = usePanelState();
   const [adding, setAdding] = useState(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls the panel sources so installed plugins appear and removed ones go
+  useEffect(() => {
+    if (PANEL_SOURCES.length === 0) return;
+    void refreshSourcePanels();
+    const interval = window.setInterval(() => void refreshSourcePanels(), SOURCE_REFRESH_MS);
+    const onFocus = () => void refreshSourcePanels();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, []);
   return (
     <div className="shrink-0 px-2 pb-1" data-pinned-panels="">
       <SidebarMenu>

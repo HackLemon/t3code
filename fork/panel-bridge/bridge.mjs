@@ -1,0 +1,426 @@
+#!/usr/bin/env node
+// Serves Antigravity-style plugins (MCP servers whose tools carry an MCP Apps UI) as local web
+// pages, so a pinned panel can show them. No dependencies.
+//
+//   node fork/panel-bridge/bridge.mjs            start on 127.0.0.1:47330
+//   node fork/panel-bridge/bridge.mjs --print    print the address of the panel list and exit
+//
+// Every address starts with a random token kept in ~/.t3/panel-bridge/token. Pages can run the
+// plugins' tools, so nothing is served without it, and the server only listens on this computer.
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+const PORT = Number(process.env.T3_PANEL_BRIDGE_PORT ?? 47330);
+const PLUGIN_DIRS = (process.env.T3_PANEL_BRIDGE_PLUGINS ?? join(homedir(), ".gemini/config/plugins"))
+  .split(":")
+  .filter(Boolean);
+const STATE_DIR = join(homedir(), ".t3/panel-bridge");
+const TOKEN_PATH = join(STATE_DIR, "token");
+const REQUEST_TIMEOUT_MS = 120_000;
+const UI_MIME_TYPE = "text/html;profile=mcp-app";
+
+function loadToken() {
+  if (existsSync(TOKEN_PATH)) return readFileSync(TOKEN_PATH, "utf8").trim();
+  mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
+  const token = randomBytes(24).toString("hex");
+  writeFileSync(TOKEN_PATH, token + "\n", { mode: 0o600 });
+  return token;
+}
+
+const TOKEN = loadToken();
+const ORIGIN = `http://127.0.0.1:${PORT}`;
+
+if (process.argv.includes("--print")) {
+  console.log(`${ORIGIN}/${TOKEN}/panels`);
+  process.exit(0);
+}
+
+/** One MCP server over stdio: newline-delimited JSON-RPC. Started on first use. */
+class McpServer {
+  constructor(pluginRoot, definition) {
+    this.pluginRoot = pluginRoot;
+    this.definition = definition;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.ready = null;
+  }
+
+  start() {
+    const substitute = (value) => String(value).replaceAll("${PLUGIN_ROOT}", this.pluginRoot);
+    const child = spawn(substitute(this.definition.command), (this.definition.args ?? []).map(substitute), {
+      cwd: this.pluginRoot,
+      env: {
+        ...process.env,
+        ...Object.fromEntries(
+          Object.entries(this.definition.env ?? {}).map(([key, value]) => [key, substitute(value)]),
+        ),
+      },
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    this.child = child;
+    let buffer = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      buffer += chunk;
+      let newline;
+      while ((newline = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, newline).trim();
+        buffer = buffer.slice(newline + 1);
+        if (line) this.receive(line);
+      }
+    });
+    const stop = (reason) => {
+      this.ready = null;
+      for (const { reject } of this.pending.values()) reject(new Error(reason));
+      this.pending.clear();
+    };
+    child.on("exit", () => stop("The plugin's server stopped."));
+    child.on("error", (error) => stop(`The plugin's server could not start: ${error.message}`));
+    return this.send("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: [UI_MIME_TYPE] } } },
+      clientInfo: { name: "t3code-panel-bridge", version: "1.0.0" },
+    }).then(() => {
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+    });
+  }
+
+  receive(line) {
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (message.id !== undefined && message.method !== undefined) {
+      // The server asks the client for something (sampling, roots). This bridge offers none.
+      this.child.stdin.write(
+        JSON.stringify({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Not supported" } }) + "\n",
+      );
+      return;
+    }
+    const waiting = this.pending.get(message.id);
+    if (!waiting) return;
+    this.pending.delete(message.id);
+    if (message.error) waiting.reject(Object.assign(new Error(message.error.message), { rpc: message.error }));
+    else waiting.resolve(message.result);
+  }
+
+  send(method, params) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`The plugin did not answer ${method} in time.`));
+      }, REQUEST_TIMEOUT_MS);
+      this.pending.set(id, {
+        resolve: (value) => (clearTimeout(timer), resolve(value)),
+        reject: (error) => (clearTimeout(timer), reject(error)),
+      });
+      this.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    });
+  }
+
+  async request(method, params) {
+    this.ready ??= this.start();
+    await this.ready;
+    return this.send(method, params);
+  }
+}
+
+/** plugin name -> { root, signature, displayName, servers: Map<server name, McpServer> } */
+const plugins = new Map();
+
+/**
+ * Reads the plugin folders again, so a plugin that was added, changed or removed shows up
+ * without restarting the bridge. A plugin whose files did not change keeps its running server.
+ */
+function syncPlugins() {
+  const found = new Set();
+  for (const directory of PLUGIN_DIRS) {
+    if (!existsSync(directory)) continue;
+    for (const name of readdirSync(directory).sort()) {
+      const root = join(directory, name);
+      const configPath = join(root, "mcp_config.json");
+      if (found.has(name) || !existsSync(configPath)) continue;
+      found.add(name);
+      try {
+        const configText = readFileSync(configPath, "utf8");
+        const signature = `${root}\n${configText}`;
+        if (plugins.get(name)?.signature === signature) continue;
+        stopPlugin(name);
+        const definitions = JSON.parse(configText).mcpServers ?? {};
+        let displayName = name;
+        try {
+          displayName = JSON.parse(readFileSync(join(root, "plugin.json"), "utf8")).displayName || name;
+        } catch {
+          // A plugin without plugin.json is shown under its folder name.
+        }
+        plugins.set(name, {
+          root,
+          signature,
+          displayName,
+          servers: new Map(
+            Object.entries(definitions)
+              .filter(([, definition]) => typeof definition?.command === "string")
+              .map(([server, definition]) => [server, new McpServer(root, definition)]),
+          ),
+        });
+      } catch (error) {
+        console.error(`bridge: skipped ${name}: ${error.message}`);
+      }
+    }
+  }
+  for (const name of [...plugins.keys()]) if (!found.has(name)) stopPlugin(name);
+}
+
+function stopPlugin(name) {
+  for (const server of plugins.get(name)?.servers.values() ?? []) server.child?.kill();
+  plugins.delete(name);
+}
+
+syncPlugins();
+
+const resourceUriOf = (tool) => tool?._meta?.ui?.resourceUri ?? tool?._meta?.["ui/resourceUri"];
+
+/** The tools a plugin marks as a place of their own in the host, or else its first UI tool. */
+function panelTools(tools) {
+  const withUi = tools.filter((tool) => typeof resourceUriOf(tool) === "string");
+  const global = withUi.filter((tool) =>
+    (tool._meta?.["com.google.antigravity/ui"]?.entrypoints ?? []).some((entry) => entry?.type === "global"),
+  );
+  return global.length > 0 ? global : withUi.slice(0, 1);
+}
+
+async function listPanels() {
+  syncPlugins();
+  const panels = [];
+  for (const [pluginName, plugin] of plugins) {
+    for (const [serverName, server] of plugin.servers) {
+      try {
+        const { tools = [] } = await server.request("tools/list", {});
+        for (const tool of panelTools(tools)) {
+          const entry = (tool._meta?.["com.google.antigravity/ui"]?.entrypoints ?? []).find(
+            (candidate) => candidate?.type === "global",
+          );
+          panels.push({
+            id: `plugin-${pluginName}-${serverName}-${tool.name}`,
+            label: entry?.title || tool.title || plugin.displayName,
+            url: `${ORIGIN}/${TOKEN}/p/${encodeURIComponent(pluginName)}/${encodeURIComponent(serverName)}/${encodeURIComponent(tool.name)}`,
+          });
+        }
+      } catch (error) {
+        console.error(`bridge: ${pluginName}/${serverName} has no panels: ${error.message}`);
+      }
+    }
+  }
+  return panels;
+}
+
+const HOST_PAGE = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>__TITLE__</title>
+<style>
+  /* Canvas follows the color scheme, so a dark app does not flash white while the page loads. */
+  html { color-scheme: light dark; }
+  html, body { margin: 0; height: 100%; background: Canvas; }
+  iframe { display: block; width: 100%; height: 100%; border: 0; }
+  #status { font: 13px system-ui, sans-serif; color: #888; padding: 16px; }
+</style>
+</head>
+<body>
+<div id="status">Loading…</div>
+<script type="module">
+const { rpcUrl, tool } = __CONFIG__;
+const status = document.getElementById("status");
+
+async function rpc(method, params) {
+  const response = await fetch(rpcUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ method, params }),
+  });
+  const body = await response.json();
+  if (body.error) throw new Error(body.error.message ?? "The plugin reported an error.");
+  return body.result;
+}
+
+const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+let frame;
+const post = (message) => frame.contentWindow.postMessage({ jsonrpc: "2.0", ...message }, "*");
+
+const handlers = {
+  "ui/initialize": (params) => ({
+    protocolVersion: params?.protocolVersion ?? "2026-01-26",
+    hostInfo: { name: "t3code-panel-bridge", version: "1.0.0" },
+    hostCapabilities: { serverTools: {}, serverResources: {}, openLinks: {}, logging: {} },
+    hostContext: {
+      theme: dark ? "dark" : "light",
+      displayMode: "inline",
+      availableDisplayModes: ["inline"],
+      platform: "desktop",
+      locale: navigator.language,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      containerDimensions: { width: window.innerWidth, height: window.innerHeight },
+      toolInfo: { tool },
+    },
+  }),
+  "tools/call": (params) => rpc("tools/call", params),
+  "tools/list": (params) => rpc("tools/list", params ?? {}),
+  "resources/read": (params) => rpc("resources/read", params),
+  "resources/list": (params) => rpc("resources/list", params ?? {}),
+  "ui/open-link": (params) => {
+    if (/^https?:/.test(params?.url ?? "")) window.open(params.url, "_blank", "noopener");
+    return {};
+  },
+  "ui/request-display-mode": () => ({ mode: "inline" }),
+  // A panel has no conversation behind it, so there is nowhere to send these.
+  "ui/message": () => ({}),
+  "ui/update-model-context": () => ({}),
+  ping: () => ({}),
+};
+
+async function open() {
+  post({ method: "ui/notifications/tool-input", params: { arguments: {} } });
+  try {
+    post({ method: "ui/notifications/tool-result", params: await rpc("tools/call", { name: tool.name, arguments: {} }) });
+  } catch (error) {
+    post({
+      method: "ui/notifications/tool-result",
+      params: { isError: true, content: [{ type: "text", text: String(error.message ?? error) }] },
+    });
+  }
+}
+
+window.addEventListener("message", async (event) => {
+  if (!frame || event.source !== frame.contentWindow) return;
+  const message = event.data;
+  if (!message || message.jsonrpc !== "2.0" || typeof message.method !== "string") return;
+  if (message.id === undefined) {
+    if (message.method === "ui/notifications/initialized") await open();
+    return;
+  }
+  const handler = handlers[message.method];
+  if (!handler) {
+    post({ id: message.id, error: { code: -32601, message: "Not supported in a panel: " + message.method } });
+    return;
+  }
+  try {
+    post({ id: message.id, result: await handler(message.params) });
+  } catch (error) {
+    post({ id: message.id, error: { code: -32000, message: String(error.message ?? error) } });
+  }
+});
+
+try {
+  const resource = await rpc("resources/read", { uri: tool.resourceUri });
+  const content = resource.contents?.[0];
+  const html = content?.text ?? (content?.blob ? new TextDecoder().decode(Uint8Array.from(atob(content.blob), (c) => c.charCodeAt(0))) : "");
+  if (!html) throw new Error("The plugin has no page to show.");
+  frame = document.createElement("iframe");
+  // No allow-same-origin: the plugin's page must not reach this page or the bridge's address.
+  frame.setAttribute("sandbox", "allow-scripts allow-forms allow-popups allow-modals allow-downloads");
+  frame.srcdoc = html;
+  status.replaceWith(frame);
+} catch (error) {
+  status.textContent = String(error.message ?? error);
+}
+</script>
+</body>
+</html>`;
+
+function send(response, status, body, headers = {}) {
+  const payload = typeof body === "string" ? body : JSON.stringify(body);
+  response.writeHead(status, {
+    "content-type": typeof body === "string" ? "text/html; charset=utf-8" : "application/json",
+    "cache-control": "no-store",
+    ...headers,
+  });
+  response.end(payload);
+}
+
+function readBody(request) {
+  return new Promise((resolve, reject) => {
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => {
+      body += chunk;
+      if (body.length > 8 * 1024 * 1024) reject(new Error("Request too large"));
+    });
+    request.on("end", () => resolve(body));
+    request.on("error", reject);
+  });
+}
+
+const ALLOWED_RPC_METHODS = new Set(["tools/call", "tools/list", "resources/read", "resources/list"]);
+
+const httpServer = createServer(async (request, response) => {
+  try {
+    // A page on another site could aim a browser here under its own host name.
+    if (request.headers.host !== `127.0.0.1:${PORT}` && request.headers.host !== `localhost:${PORT}`) {
+      return send(response, 403, { error: "forbidden" });
+    }
+    const segments = new URL(request.url, ORIGIN).pathname.split("/").filter(Boolean).map(decodeURIComponent);
+    if (segments[0] !== TOKEN) return send(response, 404, { error: "not found" });
+    const [, route, pluginName, serverName, toolName] = segments;
+
+    if (route === "panels" && request.method === "GET") {
+      // Any page that already knows the token may read the list; the list holds nothing else.
+      return send(response, 200, await listPanels(), { "access-control-allow-origin": "*" });
+    }
+
+    const server = plugins.get(pluginName)?.servers.get(serverName);
+    if (!server) return send(response, 404, { error: "unknown plugin" });
+
+    if (route === "p" && request.method === "GET") {
+      const { tools = [] } = await server.request("tools/list", {});
+      const tool = tools.find((candidate) => candidate.name === toolName);
+      const resourceUri = resourceUriOf(tool);
+      if (!tool || typeof resourceUri !== "string") return send(response, 404, { error: "unknown panel" });
+      const config = {
+        rpcUrl: `${ORIGIN}/${TOKEN}/rpc/${encodeURIComponent(pluginName)}/${encodeURIComponent(serverName)}`,
+        tool: { name: tool.name, title: tool.title, description: tool.description, inputSchema: tool.inputSchema, resourceUri },
+      };
+      const title = String(tool.title ?? pluginName).replace(/[<&]/g, "");
+      return send(
+        response,
+        200,
+        HOST_PAGE.replace("__TITLE__", title).replace("__CONFIG__", JSON.stringify(config).replace(/</g, "\\u003c")),
+      );
+    }
+
+    if (route === "rpc" && request.method === "POST") {
+      // Only this bridge's own pages may call tools.
+      if (request.headers.origin !== ORIGIN) return send(response, 403, { error: "forbidden" });
+      const { method, params } = JSON.parse(await readBody(request));
+      if (!ALLOWED_RPC_METHODS.has(method)) return send(response, 400, { error: { message: "Method not allowed" } });
+      try {
+        return send(response, 200, { result: await server.request(method, params ?? {}) });
+      } catch (error) {
+        return send(response, 200, { error: { message: error.message, ...(error.rpc ?? {}) } });
+      }
+    }
+
+    return send(response, 404, { error: "not found" });
+  } catch (error) {
+    return send(response, 500, { error: { message: String(error.message ?? error) } });
+  }
+});
+
+httpServer.listen(PORT, "127.0.0.1", () => {
+  console.log(`bridge: ${plugins.size} plugin(s) from ${PLUGIN_DIRS.join(", ")}`);
+  console.log(`bridge: listening on ${ORIGIN} (panel list: /<token>/panels)`);
+});
+
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.on(signal, () => {
+    for (const name of [...plugins.keys()]) stopPlugin(name);
+    process.exit(0);
+  });
+}
