@@ -21,6 +21,8 @@ const PLUGIN_DIRS = (process.env.T3_PANEL_BRIDGE_PLUGINS ?? join(homedir(), ".ge
 const STATE_DIR = join(homedir(), ".t3/panel-bridge");
 const TOKEN_PATH = join(STATE_DIR, "token");
 const REQUEST_TIMEOUT_MS = 120_000;
+// A plugin nobody has used for this long gives its server process back; the next use starts it again.
+const IDLE_STOP_MS = Number(process.env.T3_PANEL_BRIDGE_IDLE_MINUTES ?? 10) * 60_000;
 const UI_MIME_TYPE = "text/html;profile=mcp-app";
 
 function loadToken() {
@@ -47,6 +49,21 @@ class McpServer {
     this.nextId = 1;
     this.pending = new Map();
     this.ready = null;
+    this.lastUsed = 0;
+  }
+
+  stop() {
+    const child = this.child;
+    this.child = undefined;
+    this.ready = null;
+    if (!child || child.exitCode !== null) return;
+    child.kill();
+    // A server that ignores the first signal must not outlive the bridge.
+    setTimeout(() => child.exitCode === null && child.kill("SIGKILL"), 3_000).unref();
+  }
+
+  stopIfIdle(now) {
+    if (this.child && this.pending.size === 0 && now - this.lastUsed > IDLE_STOP_MS) this.stop();
   }
 
   start() {
@@ -74,6 +91,9 @@ class McpServer {
       }
     });
     const stop = (reason) => {
+      // An old server exiting after a restart must not take the new one's state with it.
+      if (this.child !== child) return;
+      this.child = undefined;
       this.ready = null;
       for (const { reject } of this.pending.values()) reject(new Error(reason));
       this.pending.clear();
@@ -126,6 +146,7 @@ class McpServer {
   }
 
   async request(method, params) {
+    this.lastUsed = Date.now();
     this.ready ??= this.start();
     await this.ready;
     return this.send(method, params);
@@ -179,9 +200,16 @@ function syncPlugins() {
 }
 
 function stopPlugin(name) {
-  for (const server of plugins.get(name)?.servers.values() ?? []) server.child?.kill();
+  for (const server of plugins.get(name)?.servers.values() ?? []) server.stop();
   plugins.delete(name);
 }
+
+// Also notices a removed plugin when no app is asking for the panel list.
+setInterval(() => {
+  syncPlugins();
+  const now = Date.now();
+  for (const plugin of plugins.values()) for (const server of plugin.servers.values()) server.stopIfIdle(now);
+}, 60_000).unref();
 
 syncPlugins();
 
@@ -196,29 +224,42 @@ function panelTools(tools) {
   return global.length > 0 ? global : withUi.slice(0, 1);
 }
 
-async function listPanels() {
-  syncPlugins();
+/**
+ * A plugin's panels, asked for once and kept until its files change. Asking every time would
+ * keep every plugin's server running for as long as an app shows the panel list.
+ */
+async function panelsOf(pluginName, plugin) {
+  if (plugin.panels) return plugin.panels;
   const panels = [];
-  for (const [pluginName, plugin] of plugins) {
-    for (const [serverName, server] of plugin.servers) {
-      try {
-        const { tools = [] } = await server.request("tools/list", {});
-        for (const tool of panelTools(tools)) {
-          const entry = (tool._meta?.["com.google.antigravity/ui"]?.entrypoints ?? []).find(
-            (candidate) => candidate?.type === "global",
-          );
-          panels.push({
-            id: `plugin-${pluginName}-${serverName}-${tool.name}`,
-            label: entry?.title || tool.title || plugin.displayName,
-            url: `${ORIGIN}/${TOKEN}/p/${encodeURIComponent(pluginName)}/${encodeURIComponent(serverName)}/${encodeURIComponent(tool.name)}`,
-          });
-        }
-      } catch (error) {
-        console.error(`bridge: ${pluginName}/${serverName} has no panels: ${error.message}`);
+  for (const [serverName, server] of plugin.servers) {
+    try {
+      const { tools = [] } = await server.request("tools/list", {});
+      for (const tool of panelTools(tools)) {
+        const entry = (tool._meta?.["com.google.antigravity/ui"]?.entrypoints ?? []).find(
+          (candidate) => candidate?.type === "global",
+        );
+        panels.push({
+          id: `plugin-${pluginName}-${serverName}-${tool.name}`,
+          label: entry?.title || tool.title || plugin.displayName,
+          url: `${ORIGIN}/${TOKEN}/p/${encodeURIComponent(pluginName)}/${encodeURIComponent(serverName)}/${encodeURIComponent(tool.name)}`,
+        });
       }
+      // A server with nothing to show has no reason to stay up until it idles out.
+      if (panels.length === 0) server.stop();
+    } catch (error) {
+      console.error(`bridge: ${pluginName}/${serverName} has no panels: ${error.message}`);
+      // Not kept: the plugin may only have failed to start this once.
+      return panels;
     }
   }
+  plugin.panels = panels;
   return panels;
+}
+
+async function listPanels() {
+  syncPlugins();
+  const lists = await Promise.all([...plugins].map(([name, plugin]) => panelsOf(name, plugin)));
+  return lists.flat();
 }
 
 const HOST_PAGE = `<!doctype html>
@@ -418,9 +459,10 @@ httpServer.listen(PORT, "127.0.0.1", () => {
   console.log(`bridge: listening on ${ORIGIN} (panel list: /<token>/panels)`);
 });
 
-for (const signal of ["SIGINT", "SIGTERM"]) {
-  process.on(signal, () => {
-    for (const name of [...plugins.keys()]) stopPlugin(name);
-    process.exit(0);
-  });
+// However the bridge ends, its plugins' servers end with it.
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  process.on(signal, () => process.exit(0));
 }
+process.on("exit", () => {
+  for (const plugin of plugins.values()) for (const server of plugin.servers.values()) server.child?.kill("SIGKILL");
+});

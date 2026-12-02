@@ -77,6 +77,12 @@ node fork/panel-bridge/bridge.mjs --print   # the address to put in "source"
 node fork/panel-bridge/bridge.mjs           # run it; it must be running for the panels to load
 ```
 
+`fork/panel-bridge/install-launch-agent.sh` runs the bridge at login (`--remove` undoes it).
+
+Processes: the bridge is the only one that is always there. A plugin's server starts when its
+panel is opened and is stopped after ten minutes without use, when the plugin's folder is
+removed, and when the bridge itself ends.
+
 The bridge listens on this computer only. Every address starts with a random token kept in
 `~/.t3/panel-bridge/token`, because a panel can run the plugin's tools.
 
@@ -88,6 +94,12 @@ Upstream files touched (two lines each):
 
 - `apps/web/src/components/Sidebar.tsx`: renders `<PinnedPanelSidebarItems />`.
 - `apps/web/src/routes/_chat.tsx`: renders `<PinnedPanelHost />`.
+
+## Uninstalling
+
+`fork/uninstall.sh` removes the installed app and the panel bridge with its launch agent, which
+also ends every plugin server the bridge started. T3 Code's own data, the plugins and this
+checkout stay.
 
 ## Telemetry
 
