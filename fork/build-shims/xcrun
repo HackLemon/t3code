@@ -1,0 +1,18 @@
+#!/bin/sh
+# Compiling the Apple Speech helper needs Xcode 26. On a machine without it, reuse the helper
+# from an installed official build of the same version (T3_FORK_APPLE_SPEECH_HELPER).
+if [ "${1:-}" = "swiftc" ] && [ -n "${T3_FORK_APPLE_SPEECH_HELPER:-}" ]; then
+  out=""
+  prev=""
+  for arg in "$@"; do
+    [ "$prev" = "-o" ] && out=$arg
+    prev=$arg
+  done
+  case "$out" in
+    *t3-apple-speech*)
+      cp "$T3_FORK_APPLE_SPEECH_HELPER" "$out"
+      exit 0
+      ;;
+  esac
+fi
+exec /usr/bin/xcrun "$@"

@@ -1,0 +1,32 @@
+#!/bin/sh
+# Builds the unsigned arm64 desktop app from the current checkout into release/.
+# Needs fnm, corepack, and a Rust toolchain new enough for native/resource-monitor.
+set -eu
+
+cd "$(dirname "$0")/.."
+
+export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.95.0}"
+# No update feed: the official updater would replace this build with an upstream release.
+unset GITHUB_REPOSITORY T3CODE_DESKTOP_UPDATE_REPOSITORY
+
+# Without Xcode 26, take the Apple Speech helper from an installed official build.
+if ! xcodebuild -version >/dev/null 2>&1; then
+  # Looked for beside this checkout and in /Applications; set T3_FORK_APPLE_SPEECH_HELPER to override.
+  official_helper="${T3_FORK_APPLE_SPEECH_HELPER:-}"
+  for app_dir in "$PWD/.." /Applications; do
+    candidate="$app_dir/T3 Code (Beta).app/Contents/Resources/apple-speech/t3-apple-speech"
+    if [ -z "$official_helper" ] && [ -x "$candidate" ]; then official_helper=$candidate; fi
+  done
+  if [ ! -x "$official_helper" ]; then
+    echo "build: no Xcode and no official Apple Speech helper found" >&2
+    exit 1
+  fi
+  export T3_FORK_APPLE_SPEECH_HELPER="$official_helper"
+  export PATH="$PWD/fork/build-shims:$PATH"
+fi
+
+node_version=$(sed -n 's/.*"node": *"\([^"]*\)".*/\1/p' package.json | head -1)
+fnm install "$node_version" >/dev/null
+fnm exec --using="$node_version" -- corepack pnpm install --frozen-lockfile
+exec fnm exec --using="$node_version" -- corepack pnpm dist:desktop:dmg:arm64

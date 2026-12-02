@@ -1,0 +1,44 @@
+# Fork additions
+
+What this fork adds on top of upstream T3 Code. The additions live in new files, and upstream
+files only import from them, which keeps upstream merges conflict-free.
+
+## Branches
+
+- `main` mirrors upstream `main` and is never edited here.
+- `custom` is the newest upstream stable release (`vX.Y.Z`) plus the additions below. Build and
+  run this branch. It follows stable releases rather than `main` so the app's data stays
+  compatible with the official stable build.
+
+`fork/sync.sh` updates both: it mirrors `main`, then merges the newest stable tag into `custom`
+and pushes. It exits 2 and leaves the conflict in place when the merge does not apply cleanly.
+
+## Building
+
+`fork/build.sh` builds the unsigned arm64 desktop app into `release/`. It sets no update feed, so
+the app does not replace itself with an upstream release. On a machine without Xcode 26 it reuses
+the Apple Speech helper from an installed official build of the same version.
+
+## Pinned panels
+
+`apps/web/src/fork/PinnedPanels.tsx` adds an icon to the sidebar footer for each configured web page and shows that
+page over the main area when clicked.
+
+Configure panels in `apps/web/src/fork/pinnedPanels.local.json`. The file is ignored by Git
+(through `.git/info/exclude`, so `.gitignore` stays identical to upstream):
+
+```json
+[{ "id": "dashboard", "label": "Dashboard", "url": "http://127.0.0.1:3000/" }]
+```
+
+The file is read at build time, so rebuild after changing it. Without the file no icon appears.
+
+Upstream files touched (two lines each):
+
+- `apps/web/src/components/sidebar/SidebarChrome.tsx`: renders `<PinnedPanelSidebarItems />`.
+- `apps/web/src/routes/_chat.tsx`: renders `<PinnedPanelHost />`.
+
+## Telemetry
+
+Not a code change. Set `T3CODE_TELEMETRY_ENABLED=false` in the shell profile; see
+`docs/user/telemetry.md`.
