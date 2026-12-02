@@ -56,6 +56,14 @@ Put a folder in `~/.t3/plugins/`:
 
 To remove a plugin, delete its folder. Its server is stopped.
 
+### Changing a plugin
+
+Edit its files in place. The bridge notices a changed file (anything outside `node_modules`,
+`.git` and `workspace`) and starts the plugin's server afresh the next time the panel is opened
+or reloaded, and within a minute otherwise. If the plugin builds its page, build it, then press
+the reload button in the panel's title bar. A panel that is open keeps showing its old page
+until it is reloaded.
+
 ### Bringing over an Antigravity plugin
 
 Copy the folder from `~/.gemini/config/plugins/<name>/` (leave the original in place), then

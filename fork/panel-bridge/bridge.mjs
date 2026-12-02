@@ -11,7 +11,7 @@
 // plugins' tools, so nothing is served without it, and the server only listens on this computer.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { extname, isAbsolute, join, resolve, sep } from "node:path";
@@ -175,7 +175,8 @@ function syncPlugins() {
       found.add(name);
       try {
         const configText = readFileSync(configPath, "utf8");
-        const signature = `${root}\n${configText}`;
+        // The newest change time is part of it, so an edited plugin gets a fresh server.
+        const signature = `${root}\n${configText}\n${newestChange(root)}`;
         if (plugins.get(name)?.signature === signature) continue;
         stopPlugin(name);
         const definitions = JSON.parse(configText).mcpServers ?? {};
@@ -209,6 +210,32 @@ function syncPlugins() {
     }
   }
   for (const name of [...plugins.keys()]) if (!found.has(name)) stopPlugin(name);
+}
+
+const UNWATCHED_FOLDERS = new Set(["node_modules", ".git", "workspace"]);
+
+/** When a plugin's own files last changed. Dependencies and its working folder do not count. */
+function newestChange(folder, depth = 0) {
+  let newest = 0;
+  let entries = [];
+  try {
+    entries = readdirSync(folder, { withFileTypes: true });
+  } catch {
+    return newest;
+  }
+  for (const entry of entries) {
+    const path = join(folder, entry.name);
+    if (entry.isDirectory()) {
+      if (depth < 4 && !UNWATCHED_FOLDERS.has(entry.name)) newest = Math.max(newest, newestChange(path, depth + 1));
+    } else if (entry.isFile()) {
+      try {
+        newest = Math.max(newest, statSync(path).mtimeMs);
+      } catch {
+        // A file removed while reading the folder counts as no change.
+      }
+    }
+  }
+  return newest;
 }
 
 function stopPlugin(name) {
@@ -480,6 +507,8 @@ const httpServer = createServer(async (request, response) => {
       return response.end(readFileSync(file));
     }
 
+    // Opening or reloading a panel picks up an edited plugin at once, without waiting for a poll.
+    if (route === "p") syncPlugins();
     const server = plugins.get(pluginName)?.servers.get(serverName);
     if (!server) return send(response, 404, { error: "unknown plugin" });
 
