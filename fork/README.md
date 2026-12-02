@@ -19,6 +19,17 @@ and pushes. It exits 2 and leaves the conflict in place when the merge does not 
 the app does not replace itself with an upstream release. On a machine without Xcode 26 it reuses
 the Apple Speech helper from an installed official build of the same version.
 
+`fork/install.sh` installs that build beside this checkout as `T3 Code (Fork).app` under its own
+bundle identifier. An unsigned build that keeps the official identifier is asked for the same
+macOS privacy permission on every access, because the grant is tied to identifier plus signature.
+
+The build takes its version from the stable tag this branch is based on. Upstream only does that
+when the tag points at HEAD and otherwise uses the manifests, which carry the previous release.
+
+T3 Connect needs the public account settings in a root `.env.local` (not committed):
+`T3CODE_RELAY_URL`, `T3CODE_CLERK_PUBLISHABLE_KEY`, `T3CODE_CLERK_JWT_TEMPLATE` and
+`T3CODE_CLERK_CLI_OAUTH_CLIENT_ID`. Without them the build has no T3 Connect sign-in.
+
 ## Pinned panels
 
 `apps/web/src/fork/PinnedPanels.tsx` adds an icon to the sidebar footer for each configured web page and shows that

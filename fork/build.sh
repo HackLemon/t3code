@@ -26,6 +26,14 @@ if ! xcodebuild -version >/dev/null 2>&1; then
   export PATH="$PWD/fork/build-shims:$PATH"
 fi
 
+# Upstream derives the version from a stable tag pointing at HEAD and otherwise falls back to
+# the manifests, which still carry the previous release. This branch sits a few commits past the
+# tag, so name the release it is based on.
+base_tag=$(/usr/bin/git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-*' 2>/dev/null ||
+  git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-*')
+export T3CODE_DESKTOP_VERSION="${T3CODE_DESKTOP_VERSION:-${base_tag#v}}"
+echo "build: version $T3CODE_DESKTOP_VERSION"
+
 node_version=$(sed -n 's/.*"node": *"\([^"]*\)".*/\1/p' package.json | head -1)
 fnm install "$node_version" >/dev/null
 fnm exec --using="$node_version" -- corepack pnpm install --frozen-lockfile
