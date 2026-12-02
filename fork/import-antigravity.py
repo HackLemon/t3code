@@ -20,7 +20,6 @@ import sqlite3
 import urllib.parse
 import uuid
 
-TITLE_PREFIX = "[Antigravity] "
 STEP_USER_INPUT = 14
 STEP_PLANNER_RESPONSE = 15
 # Claude Code only resumes sessions whose ID is a UUID of version 1-8.
@@ -184,7 +183,7 @@ def convert(conversation_db, session_id, cwd, title, model, version):
     lines = [json.dumps(record, ensure_ascii=False) for record in records]
     lines.append(
         json.dumps(
-            {"type": "custom-title", "customTitle": TITLE_PREFIX + title, "sessionId": session_id},
+            {"type": "custom-title", "customTitle": title, "sessionId": session_id},
             ensure_ascii=False,
         )
     )
@@ -201,6 +200,11 @@ def main():
     )
     parser.add_argument("--model", default="claude-opus-5-5", help="Model recorded on replies.")
     parser.add_argument("--claude-version", default="2.1.330")
+    parser.add_argument(
+        "--title-prefix",
+        default="",
+        help="Text put before each title to mark where it came from (default: none).",
+    )
     parser.add_argument("--write", action="store_true", help="Create the files (default: dry run).")
     args = parser.parse_args()
 
@@ -241,7 +245,7 @@ def main():
                 reason = "no workspace"
         result = None
         if reason is None:
-            title = (summary[1] or "").strip() or "Untitled"
+            title = args.title_prefix + ((summary[1] or "").strip() or "Untitled")
             result = convert(
                 os.path.join(conversations_dir, name),
                 session_id,

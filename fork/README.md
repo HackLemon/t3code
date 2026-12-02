@@ -35,8 +35,9 @@ T3 Connect needs the public account settings in a root `.env.local` (not committ
 T3 Code imports Claude Code, Codex and Pi history but not Antigravity's. `fork/import-antigravity.py`
 writes each local Antigravity conversation as a Claude Code session file under the workspace it
 ran in (dry run unless `--write`), keeping only the visible user and assistant text. T3 Code's
-own import (Settings > About > Welcome page) then lists them with their project; their titles
-start with `[Antigravity]`. The files also show up in Claude Code's own session list.
+own import (Settings > About > Welcome page) then lists them with their project. Titles are kept
+as they are; `--title-prefix` marks them when that is wanted. The files also show up in Claude
+Code's own session list.
 
 ## Pinned panels
 
