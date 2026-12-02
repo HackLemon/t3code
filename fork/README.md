@@ -30,6 +30,14 @@ T3 Connect needs the public account settings in a root `.env.local` (not committ
 `T3CODE_RELAY_URL`, `T3CODE_CLERK_PUBLISHABLE_KEY`, `T3CODE_CLERK_JWT_TEMPLATE` and
 `T3CODE_CLERK_CLI_OAUTH_CLIENT_ID`. Without them the build has no T3 Connect sign-in.
 
+## Importing Antigravity conversations
+
+T3 Code imports Claude Code, Codex and Pi history but not Antigravity's. `fork/import-antigravity.py`
+writes each local Antigravity conversation as a Claude Code session file under the workspace it
+ran in (dry run unless `--write`), keeping only the visible user and assistant text. T3 Code's
+own import (Settings > About > Welcome page) then lists them with their project; their titles
+start with `[Antigravity]`. The files also show up in Claude Code's own session list.
+
 ## Pinned panels
 
 `apps/web/src/fork/PinnedPanels.tsx` adds an icon to the sidebar footer for each configured web page and shows that
