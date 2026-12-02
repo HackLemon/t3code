@@ -41,50 +41,25 @@ Code's own session list.
 
 ## Pinned panels
 
-`apps/web/src/fork/PinnedPanels.tsx` adds a row at the top of the sidebar for each web page and
-shows that page over the main area when clicked. This is the place to plug in any tool that has
-a web address.
+`apps/web/src/fork/PinnedPanels.tsx` adds a row at the top of the sidebar for each panel and
+shows the panel's web page over the main area when clicked. Each row has the panel's own icon,
+or its first letter when it has none.
 
-Panels come from two places:
+The app has no control for adding panels. The list comes from the panel bridge, read while the
+app runs (every 30 seconds and whenever the window gets focus), so panels come and go without a
+rebuild. `fork/panel-bridge/README.md` is the guide for adding one, written for an agent: a web
+address goes in `~/.t3/panel-bridge/panels.json`, a plugin goes in `~/.t3/plugins/`.
 
-- **Add panel**, the last row. It asks for a name and an address and keeps the panel in this
-  device's browser storage. A panel added this way has a remove button in its title bar.
-- `apps/web/src/fork/pinnedPanels.local.json`, read at build time, for panels that should always
-  be there. The file is ignored by Git (through `.git/info/exclude`, so `.gitignore` stays
-  identical to upstream). Rebuild after changing it.
+The app learns the bridge's address at build time from
+`apps/web/src/fork/pinnedPanels.local.json`, which is ignored by Git (through
+`.git/info/exclude`, so `.gitignore` stays identical to upstream):
 
 ```json
-[
-  { "id": "dashboard", "label": "Dashboard", "url": "http://127.0.0.1:3000/" },
-  { "source": "http://127.0.0.1:47330/<token>/panels" }
-]
+[{ "source": "http://127.0.0.1:47330/<token>/panels" }]
 ```
 
-A `source` entry is an address that answers with a list of panels. It is read while the app
-runs, every 30 seconds and whenever the window gets focus, so panels from it come and go without
-a rebuild. A panel whose name is already taken is left out.
-
-### Plugins
-
-`fork/panel-bridge/bridge.mjs` is such a source. It reads Antigravity-style plugins, folders
-under `~/.gemini/config/plugins` with an `mcp_config.json`, and serves each tool that carries an
-MCP Apps page as a local web page. Installing a plugin is putting its folder there; the bridge
-reads the folders again each time the list is asked for. One bridge serves every plugin, and a
-plugin's own server starts when its panel is first opened.
-
-```console
-node fork/panel-bridge/bridge.mjs --print   # the address to put in "source"
-node fork/panel-bridge/bridge.mjs           # run it; it must be running for the panels to load
-```
-
-`fork/panel-bridge/install-launch-agent.sh` runs the bridge at login (`--remove` undoes it).
-
-Processes: the bridge is the only one that is always there. A plugin's server starts when its
-panel is opened and is stopped after ten minutes without use, when the plugin's folder is
-removed, and when the bridge itself ends.
-
-The bridge listens on this computer only. Every address starts with a random token kept in
-`~/.t3/panel-bridge/token`, because a panel can run the plugin's tools.
+`node fork/panel-bridge/bridge.mjs --print` prints that address. The file may also hold panels
+of its own, as `{ "id", "label", "url", "icon" }`; those need a rebuild to change.
 
 Pages on this computer load in a frame. Other pages load in the desktop app's webview, since
 many sites refuse to be framed; they keep their own sign-in, separate from the built-in browser.
@@ -95,11 +70,25 @@ Upstream files touched (two lines each):
 - `apps/web/src/components/Sidebar.tsx`: renders `<PinnedPanelSidebarItems />`.
 - `apps/web/src/routes/_chat.tsx`: renders `<PinnedPanelHost />`.
 
+### The bridge
+
+`fork/panel-bridge/bridge.mjs` serves plugins (MCP servers whose tools carry an MCP Apps page,
+the format Antigravity plugins use) as local web pages and passes on the addresses in
+`panels.json`. `fork/panel-bridge/install-launch-agent.sh` runs it at login (`--remove` undoes
+it).
+
+Processes: the bridge is the only one that is always there. A plugin's server starts when its
+panel is opened and is stopped after ten minutes without use, when the plugin's folder is
+removed, and when the bridge itself ends.
+
+The bridge listens on this computer only. Every address starts with a random token kept in
+`~/.t3/panel-bridge/token`, because a panel can run the plugin's tools.
+
 ## Uninstalling
 
 `fork/uninstall.sh` removes the installed app and the panel bridge with its launch agent, which
-also ends every plugin server the bridge started. T3 Code's own data, the plugins and this
-checkout stay.
+also ends every plugin server the bridge started. T3 Code's own data, the plugins in
+`~/.t3/plugins` and this checkout stay.
 
 ## Telemetry
 

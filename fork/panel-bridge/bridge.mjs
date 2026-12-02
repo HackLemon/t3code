@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-// Serves Antigravity-style plugins (MCP servers whose tools carry an MCP Apps UI) as local web
-// pages, so a pinned panel can show them. No dependencies.
+// The panel list for T3 Code's pinned panels. It serves plugins (MCP servers whose tools carry
+// an MCP Apps page, the format Antigravity plugins use) as local web pages, and passes on the
+// plain web addresses listed in ~/.t3/panel-bridge/panels.json. No dependencies.
+// fork/panel-bridge/README.md says how to add a panel.
 //
 //   node fork/panel-bridge/bridge.mjs            start on 127.0.0.1:47330
 //   node fork/panel-bridge/bridge.mjs --print    print the address of the panel list and exit
@@ -12,14 +14,16 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { extname, isAbsolute, join, resolve, sep } from "node:path";
 
 const PORT = Number(process.env.T3_PANEL_BRIDGE_PORT ?? 47330);
-const PLUGIN_DIRS = (process.env.T3_PANEL_BRIDGE_PLUGINS ?? join(homedir(), ".gemini/config/plugins"))
+const PLUGIN_DIRS = (process.env.T3_PANEL_BRIDGE_PLUGINS ?? join(homedir(), ".t3/plugins"))
   .split(":")
   .filter(Boolean);
 const STATE_DIR = join(homedir(), ".t3/panel-bridge");
 const TOKEN_PATH = join(STATE_DIR, "token");
+const PANELS_PATH = join(STATE_DIR, "panels.json");
+const ICON_TYPES = { ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".ico": "image/x-icon" };
 const REQUEST_TIMEOUT_MS = 120_000;
 // A plugin nobody has used for this long gives its server process back; the next use starts it again.
 const IDLE_STOP_MS = Number(process.env.T3_PANEL_BRIDGE_IDLE_MINUTES ?? 10) * 60_000;
@@ -176,8 +180,15 @@ function syncPlugins() {
         stopPlugin(name);
         const definitions = JSON.parse(configText).mcpServers ?? {};
         let displayName = name;
+        let logo = null;
         try {
-          displayName = JSON.parse(readFileSync(join(root, "plugin.json"), "utf8")).displayName || name;
+          const manifest = JSON.parse(readFileSync(join(root, "plugin.json"), "utf8"));
+          displayName = manifest.displayName || name;
+          // Only a file inside the plugin's own folder is served as its icon.
+          const logoPath = typeof manifest.logo === "string" ? resolve(root, manifest.logo) : null;
+          if (logoPath?.startsWith(root + sep) && ICON_TYPES[extname(logoPath).toLowerCase()] && existsSync(logoPath)) {
+            logo = logoPath;
+          }
         } catch {
           // A plugin without plugin.json is shown under its folder name.
         }
@@ -185,6 +196,7 @@ function syncPlugins() {
           root,
           signature,
           displayName,
+          logo,
           servers: new Map(
             Object.entries(definitions)
               .filter(([, definition]) => typeof definition?.command === "string")
@@ -242,6 +254,7 @@ async function panelsOf(pluginName, plugin) {
           id: `plugin-${pluginName}-${serverName}-${tool.name}`,
           label: entry?.title || tool.title || plugin.displayName,
           url: `${ORIGIN}/${TOKEN}/p/${encodeURIComponent(pluginName)}/${encodeURIComponent(serverName)}/${encodeURIComponent(tool.name)}`,
+          ...(plugin.logo ? { icon: `${ORIGIN}/${TOKEN}/icon/plugin/${encodeURIComponent(pluginName)}` } : {}),
         });
       }
       // A server with nothing to show has no reason to stay up until it idles out.
@@ -256,10 +269,37 @@ async function panelsOf(pluginName, plugin) {
   return panels;
 }
 
+/** Plain web addresses from panels.json: [{ "id", "label", "url", "icon"? }]. */
+function listedPanels() {
+  let entries;
+  try {
+    entries = JSON.parse(readFileSync(PANELS_PATH, "utf8"));
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(entries)) return [];
+  return entries.flatMap((entry) => {
+    const { id, label, url, icon } = entry ?? {};
+    if (typeof id !== "string" || typeof label !== "string" || !/^https?:\/\//.test(url ?? "")) return [];
+    const panel = { id, label, url };
+    // An icon is a web address, or a file on this computer that the bridge then serves.
+    if (/^https?:\/\//.test(icon ?? "")) panel.icon = icon;
+    else if (typeof icon === "string" && iconFile(icon)) {
+      panel.icon = `${ORIGIN}/${TOKEN}/icon/panel/${encodeURIComponent(id)}`;
+    }
+    return [panel];
+  });
+}
+
+function iconFile(path) {
+  const file = isAbsolute(path) ? path : join(STATE_DIR, path);
+  return ICON_TYPES[extname(file).toLowerCase()] && existsSync(file) ? file : null;
+}
+
 async function listPanels() {
   syncPlugins();
   const lists = await Promise.all([...plugins].map(([name, plugin]) => panelsOf(name, plugin)));
-  return lists.flat();
+  return [...listedPanels(), ...lists.flat()];
 }
 
 const HOST_PAGE = `<!doctype html>
@@ -414,6 +454,30 @@ const httpServer = createServer(async (request, response) => {
     if (route === "panels" && request.method === "GET") {
       // Any page that already knows the token may read the list; the list holds nothing else.
       return send(response, 200, await listPanels(), { "access-control-allow-origin": "*" });
+    }
+
+    if (route === "icon" && request.method === "GET") {
+      // segments: token, "icon", "plugin" | "panel", name
+      let file = null;
+      if (pluginName === "plugin") file = plugins.get(serverName)?.logo ?? null;
+      if (pluginName === "panel") {
+        try {
+          const entry = JSON.parse(readFileSync(PANELS_PATH, "utf8")).find((panel) => panel?.id === serverName);
+          file = typeof entry?.icon === "string" ? iconFile(entry.icon) : null;
+        } catch {
+          file = null;
+        }
+      }
+      if (!file) return send(response, 404, { error: "no icon" });
+      response.writeHead(200, {
+        "content-type": ICON_TYPES[extname(file).toLowerCase()],
+        "cache-control": "no-cache",
+        "access-control-allow-origin": "*",
+        // An SVG opened on its own must not run script under this address.
+        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'",
+        "x-content-type-options": "nosniff",
+      });
+      return response.end(readFileSync(file));
     }
 
     const server = plugins.get(pluginName)?.servers.get(serverName);

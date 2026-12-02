@@ -16,7 +16,8 @@ fi
 ./fork/panel-bridge/install-launch-agent.sh --remove
 # A bridge started by hand is not the agent's; end it too.
 pkill -f "panel-bridge/bridge.mjs" 2>/dev/null || true
-rm -rf "$HOME/.t3/panel-bridge"
+# The panel list and icons are the user's own; only the bridge's token and log go.
+rm -f "$HOME/.t3/panel-bridge/token" "$HOME/.t3/panel-bridge/bridge.log"
 
 rm -rf "$target"
 echo "uninstall: removed $target and the panel bridge"
