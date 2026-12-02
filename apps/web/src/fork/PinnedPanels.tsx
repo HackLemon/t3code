@@ -1,64 +1,121 @@
-/* oxlint-disable t3code/no-untranslated-copy -- fork-only feature; labels come from a local config file */
-// Fork-only: each panel in `./pinnedPanels.local.json` (not committed; see `fork/README.md`)
-// gets a sidebar footer icon that shows its page over the main area.
+/* oxlint-disable t3code/no-untranslated-copy -- fork-only feature; panel labels are the user's own */
+// Fork-only: pinned web panels. Each panel is a row at the top of the sidebar that shows a web
+// page over the main area. Panels come from `./pinnedPanels.local.json` (build time, not
+// committed; see `fork/README.md`) and from the "Add panel" row (kept in this browser's storage).
 // Keep everything in this file: upstream files only render the two exports, so merges stay clean.
 import { useLocation } from "@tanstack/react-router";
-import { PanelsTopLeftIcon, RotateCwIcon, XIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { PanelsTopLeftIcon, PlusIcon, RotateCwIcon, Trash2Icon, XIcon } from "lucide-react";
+import {
+  type FormEvent,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { createPortal } from "react-dom";
 
-import { SidebarMenuButton, SidebarMenuItem } from "../components/ui/sidebar";
+import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "../components/ui/sidebar";
 
 interface PinnedPanel {
   readonly id: string;
   readonly label: string;
   readonly url: string;
+  /** Added from the sidebar, so it can be removed there too. */
+  readonly userAdded: boolean;
 }
 
 const PANEL_BUTTON_ATTRIBUTE = "data-pinned-panel-button";
+const USER_PANELS_STORAGE_KEY = "t3code:fork:pinned-panels:v1";
+// The desktop app only attaches webviews whose partition has its preview browser's prefix.
+const WEBVIEW_PARTITION = "persist:t3code-preview-pinned-panels";
 
-const localConfigModules = import.meta.glob<{ default?: unknown }>("./pinnedPanels.local.json", {
-  eager: true,
-});
-
-function readPanels(): ReadonlyArray<PinnedPanel> {
+function parsePanels(entries: unknown, userAdded: boolean): PinnedPanel[] {
   const panels: PinnedPanel[] = [];
-  for (const module of Object.values(localConfigModules)) {
-    const entries = module.default;
-    if (!Array.isArray(entries)) continue;
-    for (const entry of entries) {
-      if (typeof entry !== "object" || entry === null) continue;
-      const { id, label, url } = entry as Record<string, unknown>;
-      if (typeof id !== "string" || typeof label !== "string" || typeof url !== "string") continue;
-      if (!/^https?:\/\//.test(url)) continue;
-      if (panels.some((panel) => panel.id === id)) continue;
-      panels.push({ id, label, url });
-    }
+  if (!Array.isArray(entries)) return panels;
+  for (const entry of entries) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const { id, label, url } = entry as Record<string, unknown>;
+    if (typeof id !== "string" || typeof label !== "string" || typeof url !== "string") continue;
+    if (!/^https?:\/\//.test(url)) continue;
+    panels.push({ id, label, url, userAdded });
   }
   return panels;
 }
 
-const PANELS = readPanels();
+const localConfigModules = import.meta.glob<{ default?: unknown }>("./pinnedPanels.local.json", {
+  eager: true,
+});
+const BUILT_IN_PANELS = Object.values(localConfigModules).flatMap((module) =>
+  parsePanels(module.default, false),
+);
+
+function readUserPanels(): PinnedPanel[] {
+  try {
+    return parsePanels(JSON.parse(localStorage.getItem(USER_PANELS_STORAGE_KEY) ?? "[]"), true);
+  } catch {
+    return [];
+  }
+}
+
+function withoutDuplicateIds(panels: ReadonlyArray<PinnedPanel>): ReadonlyArray<PinnedPanel> {
+  const seen = new Set<string>();
+  return panels.filter((panel) => !seen.has(panel.id) && seen.add(panel.id));
+}
 
 interface PanelState {
+  readonly panels: ReadonlyArray<PinnedPanel>;
   readonly activeId: string | null;
   /** Panels opened at least once; they stay mounted so they keep their page state. */
   readonly openedIds: ReadonlyArray<string>;
 }
 
-let panelState: PanelState = { activeId: null, openedIds: [] };
+const SERVER_STATE: PanelState = { panels: [], activeId: null, openedIds: [] };
+
+let panelState: PanelState =
+  typeof window === "undefined"
+    ? SERVER_STATE
+    : {
+        panels: withoutDuplicateIds([...BUILT_IN_PANELS, ...readUserPanels()]),
+        activeId: null,
+        openedIds: [],
+      };
 const listeners = new Set<() => void>();
+
+function setPanelState(next: PanelState) {
+  panelState = next;
+  for (const listener of listeners) listener();
+}
 
 function setActivePanel(id: string | null) {
   if (panelState.activeId === id) return;
-  panelState = {
+  setPanelState({
+    ...panelState,
     activeId: id,
     openedIds:
       id === null || panelState.openedIds.includes(id)
         ? panelState.openedIds
         : [...panelState.openedIds, id],
-  };
-  for (const listener of listeners) listener();
+  });
+}
+
+function setUserPanels(update: (panels: ReadonlyArray<PinnedPanel>) => PinnedPanel[]) {
+  const userPanels = update(panelState.panels.filter((panel) => panel.userAdded));
+  try {
+    localStorage.setItem(
+      USER_PANELS_STORAGE_KEY,
+      JSON.stringify(userPanels.map(({ id, label, url }) => ({ id, label, url }))),
+    );
+  } catch {
+    // Storage can be full or blocked; the panel still works until the window reloads.
+  }
+  const panels = withoutDuplicateIds([...BUILT_IN_PANELS, ...userPanels]);
+  const stillThere = (id: string) => panels.some((panel) => panel.id === id);
+  setPanelState({
+    panels,
+    activeId: panelState.activeId !== null && stillThere(panelState.activeId) ? panelState.activeId : null,
+    openedIds: panelState.openedIds.filter(stillThere),
+  });
 }
 
 function subscribe(listener: () => void) {
@@ -68,38 +125,118 @@ function subscribe(listener: () => void) {
   };
 }
 
-const EMPTY_STATE: PanelState = { activeId: null, openedIds: [] };
-
 function usePanelState() {
   return useSyncExternalStore(
     subscribe,
     () => panelState,
-    () => EMPTY_STATE,
+    () => SERVER_STATE,
   );
 }
 
-/** Sidebar footer icons, one per configured panel. */
-export function PinnedPanelSidebarItems() {
-  const { activeId } = usePanelState();
-  if (PANELS.length === 0) return null;
+function AddPanelForm({ onDone }: { readonly onDone: () => void }) {
+  const [label, setLabel] = useState("");
+  const [url, setUrl] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const trimmedUrl = url.trim();
+    const normalizedUrl = /^https?:\/\//.test(trimmedUrl) ? trimmedUrl : `https://${trimmedUrl}`;
+    let host: string;
+    try {
+      host = new URL(normalizedUrl).host;
+    } catch {
+      host = "";
+    }
+    if (trimmedUrl.length === 0 || host.length === 0) {
+      setError("Enter a web address.");
+      return;
+    }
+    const panel: PinnedPanel = {
+      id: `user-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      label: label.trim() || host,
+      url: normalizedUrl,
+      userAdded: true,
+    };
+    setUserPanels((panels) => [...panels, panel]);
+    setActivePanel(panel.id);
+    onDone();
+  };
+
+  const inputClassName =
+    "h-7 w-full rounded-md border border-border bg-background px-2 text-xs outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
   return (
-    <>
-      {PANELS.map((panel) => (
-        <SidebarMenuItem className="shrink-0" key={panel.id}>
+    <form className="flex flex-col gap-1.5 px-2 pt-1 pb-2" onSubmit={submit}>
+      <input
+        aria-label="Panel name"
+        autoFocus
+        className={inputClassName}
+        onChange={(event) => setLabel(event.target.value)}
+        placeholder="Name"
+        value={label}
+      />
+      <input
+        aria-label="Panel address"
+        className={inputClassName}
+        onChange={(event) => {
+          setUrl(event.target.value);
+          setError(null);
+        }}
+        placeholder="https://… or http://127.0.0.1:…"
+        value={url}
+      />
+      {error ? <span className="text-xs text-destructive">{error}</span> : null}
+      <div className="flex justify-end gap-1.5">
+        <button
+          className="h-6 rounded-md px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+          onClick={onDone}
+          type="button"
+        >
+          Cancel
+        </button>
+        <button
+          className="h-6 rounded-md bg-primary px-2 text-xs text-primary-foreground hover:opacity-90"
+          type="submit"
+        >
+          Add
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/** Sidebar rows: one per panel, then a row that adds another. Render above the thread list. */
+export function PinnedPanelSidebarItems() {
+  const { panels, activeId } = usePanelState();
+  const [adding, setAdding] = useState(false);
+  return (
+    <div className="shrink-0 px-2 pb-1" data-pinned-panels="">
+      <SidebarMenu>
+        {panels.map((panel) => (
+          <SidebarMenuItem key={panel.id}>
+            <SidebarMenuButton
+              aria-pressed={activeId === panel.id}
+              isActive={activeId === panel.id}
+              onClick={() => setActivePanel(activeId === panel.id ? null : panel.id)}
+              {...{ [PANEL_BUTTON_ATTRIBUTE]: panel.id }}
+            >
+              <PanelsTopLeftIcon />
+              <span>{panel.label}</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        ))}
+        <SidebarMenuItem>
           <SidebarMenuButton
-            aria-label={panel.label}
-            aria-pressed={activeId === panel.id}
-            isActive={activeId === panel.id}
-            onClick={() => setActivePanel(activeId === panel.id ? null : panel.id)}
-            size="icon"
-            tooltip={panel.label}
-            {...{ [PANEL_BUTTON_ATTRIBUTE]: panel.id }}
+            onClick={() => setAdding((value) => !value)}
+            {...{ [PANEL_BUTTON_ATTRIBUTE]: "add" }}
           >
-            <PanelsTopLeftIcon />
+            <PlusIcon />
+            <span className="text-muted-foreground">Add panel</span>
           </SidebarMenuButton>
         </SidebarMenuItem>
-      ))}
-    </>
+      </SidebarMenu>
+      {adding ? <AddPanelForm onDone={() => setAdding(false)} /> : null}
+    </div>
   );
 }
 
@@ -160,9 +297,46 @@ function useMainAreaRect(enabled: boolean): Rect | null {
   return enabled ? rect : null;
 }
 
+/**
+ * A page inside the panel. Pages on this computer load in a frame. Anything else loads in the
+ * desktop app's webview when there is one, because many sites refuse to be framed.
+ */
+function PanelPage({ panel, shown }: { readonly panel: PinnedPanel; readonly shown: boolean }) {
+  const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/.test(panel.url);
+  // A hidden webview must keep its size, or its page reloads when shown again.
+  const style = {
+    visibility: shown ? ("visible" as const) : ("hidden" as const),
+    pointerEvents: shown ? ("auto" as const) : ("none" as const),
+  };
+  if (window.desktopBridge !== undefined && !isLocal) {
+    return (
+      <webview
+        // Electron needs allowpopups at attachment. React drops boolean values for unknown attributes.
+        {...({ allowpopups: "true" } as unknown as { readonly allowpopups?: boolean })}
+        className="absolute inset-0 size-full"
+        partition={WEBVIEW_PARTITION}
+        src={panel.url}
+        style={style}
+      />
+    );
+  }
+  return (
+    <iframe
+      className="absolute inset-0 size-full border-0 bg-background"
+      sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads allow-modals"
+      src={panel.url}
+      style={style}
+      title={panel.label}
+    />
+  );
+}
+
+const headerButtonClassName =
+  "flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground";
+
 /** Renders the open panel over the main area. Mount once, anywhere inside the router. */
 export function PinnedPanelHost() {
-  const { activeId, openedIds } = usePanelState();
+  const { panels, activeId, openedIds } = usePanelState();
   const pathname = useLocation({ select: (location) => location.pathname });
   const [reloadCounts, setReloadCounts] = useState<Readonly<Record<string, number>>>({});
   const rect = useMainAreaRect(activeId !== null);
@@ -184,17 +358,17 @@ export function PinnedPanelHost() {
     const onClick = (event: MouseEvent) => {
       const target = event.target instanceof Element ? event.target : null;
       if (!target?.closest('[data-slot="sidebar"]')) return;
-      if (target.closest(`[${PANEL_BUTTON_ATTRIBUTE}]`)) return;
+      if (target.closest("[data-pinned-panels]")) return;
       setActivePanel(null);
     };
     document.addEventListener("click", onClick, true);
     return () => document.removeEventListener("click", onClick, true);
   }, [activeId]);
 
-  if (PANELS.length === 0 || openedIds.length === 0) return null;
+  if (openedIds.length === 0) return null;
 
   const visible = activeId !== null && rect !== null;
-  const activePanel = PANELS.find((panel) => panel.id === activeId) ?? null;
+  const activePanel = panels.find((panel) => panel.id === activeId) ?? null;
   // With the sidebar collapsed the macOS window buttons sit over the panel's top-left corner.
   const clearsWindowButtons = window.desktopBridge !== undefined && (rect?.left ?? 0) < 80;
 
@@ -219,7 +393,7 @@ export function PinnedPanelHost() {
         <span className="min-w-0 truncate font-medium">{activePanel?.label}</span>
         <button
           aria-label="Reload"
-          className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+          className={headerButtonClassName}
           onClick={() => {
             if (!activePanel) return;
             setReloadCounts((counts) => ({
@@ -231,9 +405,19 @@ export function PinnedPanelHost() {
         >
           <RotateCwIcon className="size-4" />
         </button>
+        {activePanel?.userAdded ? (
+          <button
+            aria-label="Remove panel"
+            className={headerButtonClassName}
+            onClick={() => setUserPanels((all) => all.filter((panel) => panel.id !== activePanel.id))}
+            type="button"
+          >
+            <Trash2Icon className="size-4" />
+          </button>
+        ) : null}
         <button
           aria-label="Close"
-          className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+          className={headerButtonClassName}
           onClick={() => setActivePanel(null)}
           type="button"
         >
@@ -241,16 +425,15 @@ export function PinnedPanelHost() {
         </button>
       </div>
       <div className="relative min-h-0 flex-1">
-        {PANELS.filter((panel) => openedIds.includes(panel.id)).map((panel) => (
-          <iframe
-            className="absolute inset-0 size-full border-0 bg-background"
-            key={`${panel.id}:${reloadCounts[panel.id] ?? 0}`}
-            sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads allow-modals"
-            src={panel.url}
-            style={{ display: panel.id === activeId ? "block" : "none" }}
-            title={panel.label}
-          />
-        ))}
+        {panels
+          .filter((panel) => openedIds.includes(panel.id))
+          .map((panel) => (
+            <PanelPage
+              key={`${panel.id}:${reloadCounts[panel.id] ?? 0}`}
+              panel={panel}
+              shown={visible && panel.id === activeId}
+            />
+          ))}
       </div>
     </div>,
     document.body,

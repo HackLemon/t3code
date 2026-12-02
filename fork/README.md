@@ -41,21 +41,29 @@ Code's own session list.
 
 ## Pinned panels
 
-`apps/web/src/fork/PinnedPanels.tsx` adds an icon to the sidebar footer for each configured web page and shows that
-page over the main area when clicked.
+`apps/web/src/fork/PinnedPanels.tsx` adds a row at the top of the sidebar for each web page and
+shows that page over the main area when clicked. This is the place to plug in any tool that has
+a web address.
 
-Configure panels in `apps/web/src/fork/pinnedPanels.local.json`. The file is ignored by Git
-(through `.git/info/exclude`, so `.gitignore` stays identical to upstream):
+Panels come from two places:
+
+- **Add panel**, the last row. It asks for a name and an address and keeps the panel in this
+  device's browser storage. A panel added this way has a remove button in its title bar.
+- `apps/web/src/fork/pinnedPanels.local.json`, read at build time, for panels that should always
+  be there. The file is ignored by Git (through `.git/info/exclude`, so `.gitignore` stays
+  identical to upstream). Rebuild after changing it.
 
 ```json
 [{ "id": "dashboard", "label": "Dashboard", "url": "http://127.0.0.1:3000/" }]
 ```
 
-The file is read at build time, so rebuild after changing it. Without the file no icon appears.
+Pages on this computer load in a frame. Other pages load in the desktop app's webview, since
+many sites refuse to be framed; they keep their own sign-in, separate from the built-in browser.
+In a plain browser everything is framed, so such sites stay blank there.
 
 Upstream files touched (two lines each):
 
-- `apps/web/src/components/sidebar/SidebarChrome.tsx`: renders `<PinnedPanelSidebarItems />`.
+- `apps/web/src/components/Sidebar.tsx`: renders `<PinnedPanelSidebarItems />`.
 - `apps/web/src/routes/_chat.tsx`: renders `<PinnedPanelHost />`.
 
 ## Telemetry
