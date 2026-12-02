@@ -23,7 +23,7 @@ fork_repo=$("$GIT" remote get-url origin | sed -E 's#(git@github.com:|https://gi
 echo "sync: mirroring upstream main into $fork_repo"
 gh repo sync "$fork_repo" --branch main
 
-"$GIT" fetch upstream --tags --prune
+"$GIT" fetch --quiet upstream main --tags
 latest=$("$GIT" tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
 if [ -z "$latest" ]; then
   echo "sync: no stable release tag found" >&2
