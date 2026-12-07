@@ -15,7 +15,11 @@ if [ -z "$archive" ]; then
   echo "install: no build in release/; run fork/build.sh first" >&2
   exit 1
 fi
-if pgrep -f "$target/Contents/MacOS/" >/dev/null 2>&1; then
+# Compare against the resolved path as plain text: the default target holds "..", and pgrep
+# reads "(Fork)" as a regex group, so neither matched the running app's command line.
+target="$(cd "$(dirname "$target")" && pwd)/$(basename "$target")"
+if ps -axo command= | TARGET_MACOS="$target/Contents/MacOS/" \
+  awk 'index($0, ENVIRON["TARGET_MACOS"]) == 1 { found = 1 } END { exit !found }'; then
   echo "install: quit the running copy of $target first" >&2
   exit 1
 fi

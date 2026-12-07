@@ -8,6 +8,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { createPortal } from "react-dom";
 
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "../components/ui/sidebar";
+import { SidebarSectionLabel, useSectionCollapsed } from "./SidebarSections";
 
 interface PinnedPanel {
   readonly id: string;
@@ -180,6 +181,7 @@ function PanelIcon({ panel }: { readonly panel: PinnedPanel }) {
 /** Sidebar rows, one per panel. Render above the thread list. */
 export function PinnedPanelSidebarItems() {
   const { panels, activeId } = usePanelState();
+  const [collapsed, toggleCollapsed] = useSectionCollapsed("panels");
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls the panel sources so added panels appear and removed ones go
   useEffect(() => {
     if (PANEL_SOURCES.length === 0) return;
@@ -194,8 +196,9 @@ export function PinnedPanelSidebarItems() {
   }, []);
   if (panels.length === 0) return null;
   return (
-    <div className="shrink-0 px-2 pb-1" data-pinned-panels="">
-      <SidebarMenu>
+    <div className="shrink-0 pt-2" data-pinned-panels="">
+      <SidebarSectionLabel label="面板" collapsed={collapsed} onToggle={toggleCollapsed} />
+      <SidebarMenu className={collapsed ? "hidden" : undefined}>
         {panels.map((panel) => (
           <SidebarMenuItem key={panel.id}>
             <SidebarMenuButton

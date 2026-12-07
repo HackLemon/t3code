@@ -59,8 +59,13 @@ To remove a plugin, delete its folder. Its server is stopped.
 ### Changing a plugin
 
 Edit its files in place. The bridge notices a changed file (anything outside `node_modules`,
-`.git` and `workspace`) and starts the plugin's server afresh the next time the panel is opened
-or reloaded, and within a minute otherwise. If the plugin builds its page, build it, then press
+`.git`, `workspace` and the plugin's top-level `data` folder) and starts the plugin's server
+afresh the next time the panel is opened or reloaded, and within a minute otherwise. Calls the
+old server already received still get their answers from it.
+
+Keep what the plugin writes while it runs (saved state, results, logs) in `data/`, in
+`workspace/` or outside its folder. A write anywhere else counts as a code change and restarts
+its server. If the plugin builds its page, build it, then press
 the reload button in the panel's title bar. A panel that is open keeps showing its old page
 until it is reloaded.
 

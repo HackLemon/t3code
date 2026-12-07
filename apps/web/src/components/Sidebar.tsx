@@ -260,6 +260,13 @@ import {
 import { SidebarContent, SidebarGroup, useSidebar } from "./ui/sidebar";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { PinnedPanelSidebarItems } from "../fork/PinnedPanels";
+import {
+  limitFolderThreads,
+  ProjectsSectionHeader,
+  RecentThreadsSection,
+  SidebarFolderMoreRow,
+  useFoldersShowingAll,
+} from "../fork/SidebarSections";
 import { SidebarHeaderIconButton, SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import { TooltipScrollDismissArea } from "./ui/tooltip";
 import {
@@ -543,6 +550,7 @@ function useSidebarThreads(input: {
   const visibleWorkingThreads = workingShelfExpanded
     ? workingThreads
     : routeThreadOnly(workingThreads, routeRowThreadKey);
+  const foldersShowingAll = useFoldersShowingAll();
   const projectFolders =
     folderGroups === null
       ? null
@@ -551,16 +559,23 @@ function useSidebarThreads(input: {
             projectExpandedById,
             sidebarFolderExpansionKeys(folder.group),
           );
+          const limited = limitFolderThreads(
+            folder.group.projectKey,
+            folder.threads,
+            routeRowThreadKey,
+            foldersShowingAll,
+          );
           return {
             group: folder.group,
             collapsed,
             // A closed folder still shows the open thread, and hints at the rest.
             threads: collapsed
               ? routeThreadOnly(folder.threads, routeRowThreadKey)
-              : folder.threads,
+              : limited.threads,
             hiddenThreads: collapsed
               ? folder.threads.filter((thread) => threadShellKey(thread) !== routeRowThreadKey)
               : EMPTY_THREADS,
+            more: collapsed ? null : limited.more,
           };
         });
   const orderedThreads = [
@@ -3088,7 +3103,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   return (
     <SidebarFolderDrop>
       <SidebarChromeHeader isElectron={isElectron} />
-      <PinnedPanelSidebarItems />
       <SidebarContent
         ref={sidebarContentRef}
         className="min-h-full"
@@ -3342,6 +3356,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               activeSearchResultIndex={activeSearchResultIndex}
               onClearSearch={clearThreadSearch}
             />
+            <PinnedPanelSidebarItems />
           </SidebarGroup>
         }
       >
@@ -3475,6 +3490,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               )}
             </div>
           ) : null}
+          <ProjectsSectionHeader hidden={isSearchingThreads} />
           {!isSearchingThreads ? (
             <DndContext
               sensors={dndSensors}
@@ -3654,6 +3670,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               ),
                             );
                           }
+                          if (folder.more !== null) {
+                            items.push(
+                              <SidebarFolderMoreRow
+                                key={`fork-folder-more:${folder.group.projectKey}`}
+                                more={folder.more}
+                              />,
+                            );
+                          }
                         }
                         continue;
                       }
@@ -3802,6 +3826,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               </SortableContext>
             </DndContext>
           ) : null}
+          <RecentThreadsSection hidden={isSearchingThreads} />
         </SidebarGroup>
       </SidebarContent>
       <SidebarChromeFooter />

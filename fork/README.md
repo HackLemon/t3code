@@ -41,9 +41,9 @@ Code's own session list.
 
 ## Pinned panels
 
-`apps/web/src/fork/PinnedPanels.tsx` adds a row at the top of the sidebar for each panel and
-shows the panel's web page over the main area when clicked. Each row has the panel's own icon,
-or its first letter when it has none.
+`apps/web/src/fork/PinnedPanels.tsx` adds a row under the sidebar's search box, in a "面板"
+section, for each panel and shows the panel's web page over the main area when clicked. Each row
+has the panel's own icon, or its first letter when it has none.
 
 The app has no control for adding panels. The list comes from the panel bridge, read while the
 app runs (every 30 seconds and whenever the window gets focus), so panels come and go without a
@@ -65,10 +65,28 @@ Pages on this computer load in a frame. Other pages load in the desktop app's we
 many sites refuse to be framed; they keep their own sign-in, separate from the built-in browser.
 In a plain browser everything is framed, so such sites stay blank there.
 
-Upstream files touched (two lines each):
+Upstream files touched (a few lines each):
 
-- `apps/web/src/components/Sidebar.tsx`: renders `<PinnedPanelSidebarItems />`.
+- `apps/web/src/components/Sidebar.tsx`: renders `<PinnedPanelSidebarItems />` inside the fixed
+  header after the search box, and the two sections below.
 - `apps/web/src/routes/_chat.tsx`: renders `<PinnedPanelHost />`.
+
+## Sidebar sections
+
+`apps/web/src/fork/SidebarSections.tsx` lays the sidebar out like Codex: small muted section
+labels "面板", "项目" and "最近", each folding on click (remembered in the browser's local
+storage). "项目" shows only with Labs → Boring sidebar on; folding it hides the folder tree that
+follows it (and the "已收尾" shelf inside it) with a sibling selector, so the upstream list is
+untouched. "最近" lists the ten threads with the latest activity across projects, newest first,
+leaving out workflow steps and threads titled `[工作流]`; a row shows the thread's status when it
+has one and otherwise the time it is sorted by. Its rows only open the thread; right-click
+actions stay on the rows in the project folders.
+
+An open project folder lists its first eight threads; a "显示其余 N 条" row under them shows the
+rest and then reads "收起". While the rest are hidden that row carries the dot a closed folder
+does, and the thread that is open stays listed even when it is further down. Folders opened in
+full are remembered only until the app reloads. `Sidebar.tsx` passes each folder through
+`limitFolderThreads` and renders `<SidebarFolderMoreRow />` after its threads.
 
 ### The bridge
 

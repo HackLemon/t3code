@@ -28,6 +28,9 @@ const REQUEST_TIMEOUT_MS = 120_000;
 // A plugin nobody has used for this long gives its server process back; the next use starts it again.
 const IDLE_STOP_MS = Number(process.env.T3_PANEL_BRIDGE_IDLE_MINUTES ?? 10) * 60_000;
 const UI_MIME_TYPE = "text/html;profile=mcp-app";
+const RESTARTED = "The plugin's server restarted. Try again.";
+/** The call never reached the plugin, so it is safe to send it again to the new server. */
+const notSent = () => Object.assign(new Error(RESTARTED), { notSent: true });
 
 function loadToken() {
   if (existsSync(TOKEN_PATH)) return readFileSync(TOKEN_PATH, "utf8").trim();
@@ -56,14 +59,36 @@ class McpServer {
     this.lastUsed = 0;
   }
 
-  stop() {
+  stop(reason = RESTARTED) {
     const child = this.child;
     this.child = undefined;
     this.ready = null;
+    this.retiring = false;
+    retiringServers.delete(this);
+    // Calls still waiting would otherwise hang until REQUEST_TIMEOUT_MS: nothing answers them any more.
+    for (const { reject } of this.pending.values()) reject(new Error(reason));
+    this.pending.clear();
     if (!child || child.exitCode !== null) return;
     child.kill();
     // A server that ignores the first signal must not outlive the bridge.
     setTimeout(() => child.exitCode === null && child.kill("SIGKILL"), 3_000).unref();
+  }
+
+  /**
+   * Replaced by a fresh server after the plugin's files changed: new calls already go to the new one,
+   * so this one answers the calls it was given and then ends.
+   */
+  retire() {
+    this.closed = true;
+    if (!this.child || this.pending.size === 0) return this.stop();
+    this.retiring = true;
+    retiringServers.add(this);
+    // A call that never answers must not keep the old process forever.
+    setTimeout(() => this.retiring && this.stop(), REQUEST_TIMEOUT_MS + 1_000).unref();
+  }
+
+  settled() {
+    if (this.retiring && this.pending.size === 0) this.stop();
   }
 
   stopIfIdle(now) {
@@ -132,14 +157,18 @@ class McpServer {
     this.pending.delete(message.id);
     if (message.error) waiting.reject(Object.assign(new Error(message.error.message), { rpc: message.error }));
     else waiting.resolve(message.result);
+    this.settled();
   }
 
   send(method, params) {
+    // Stopped between starting and sending: the caller tries again and reaches the new server.
+    if (!this.child) return Promise.reject(notSent());
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`The plugin did not answer ${method} in time.`));
+        this.settled();
       }, REQUEST_TIMEOUT_MS);
       this.pending.set(id, {
         resolve: (value) => (clearTimeout(timer), resolve(value)),
@@ -150,15 +179,25 @@ class McpServer {
   }
 
   async request(method, params) {
+    // Replaced or removed: starting it again would leave a process nobody stops.
+    if (this.closed) throw notSent();
     this.lastUsed = Date.now();
     this.ready ??= this.start();
-    await this.ready;
+    try {
+      await this.ready;
+    } catch (error) {
+      // Stopped while starting: the call itself was never sent.
+      if (error.message === RESTARTED) throw notSent();
+      throw error;
+    }
     return this.send(method, params);
   }
 }
 
 /** plugin name -> { root, signature, displayName, servers: Map<server name, McpServer> } */
 const plugins = new Map();
+/** Servers replaced after a file change that are still answering calls they were given. */
+const retiringServers = new Set();
 
 /**
  * Reads the plugin folders again, so a plugin that was added, changed or removed shows up
@@ -178,7 +217,9 @@ function syncPlugins() {
         // The newest change time is part of it, so an edited plugin gets a fresh server.
         const signature = `${root}\n${configText}\n${newestChange(root)}`;
         if (plugins.get(name)?.signature === signature) continue;
-        stopPlugin(name);
+        // Changed files: calls in flight finish on the old server, new calls start the new one.
+        for (const server of plugins.get(name)?.servers.values() ?? []) server.retire();
+        plugins.delete(name);
         const definitions = JSON.parse(configText).mcpServers ?? {};
         let displayName = name;
         let logo = null;
@@ -213,8 +254,10 @@ function syncPlugins() {
 }
 
 const UNWATCHED_FOLDERS = new Set(["node_modules", ".git", "workspace"]);
+// A plugin's own data folder changes while it runs (saved state, logs); that is not new code.
+const UNWATCHED_TOP_FOLDERS = new Set(["data"]);
 
-/** When a plugin's own files last changed. Dependencies and its working folder do not count. */
+/** When a plugin's own files last changed. Dependencies, its data and its working folder do not count. */
 function newestChange(folder, depth = 0) {
   let newest = 0;
   let entries = [];
@@ -226,7 +269,8 @@ function newestChange(folder, depth = 0) {
   for (const entry of entries) {
     const path = join(folder, entry.name);
     if (entry.isDirectory()) {
-      if (depth < 4 && !UNWATCHED_FOLDERS.has(entry.name)) newest = Math.max(newest, newestChange(path, depth + 1));
+      const unwatched = UNWATCHED_FOLDERS.has(entry.name) || (depth === 0 && UNWATCHED_TOP_FOLDERS.has(entry.name));
+      if (depth < 4 && !unwatched) newest = Math.max(newest, newestChange(path, depth + 1));
     } else if (entry.isFile()) {
       try {
         newest = Math.max(newest, statSync(path).mtimeMs);
@@ -239,7 +283,10 @@ function newestChange(folder, depth = 0) {
 }
 
 function stopPlugin(name) {
-  for (const server of plugins.get(name)?.servers.values() ?? []) server.stop();
+  for (const server of plugins.get(name)?.servers.values() ?? []) {
+    server.closed = true;
+    server.stop();
+  }
   plugins.delete(name);
 }
 
@@ -511,9 +558,19 @@ const httpServer = createServer(async (request, response) => {
     if (route === "p") syncPlugins();
     const server = plugins.get(pluginName)?.servers.get(serverName);
     if (!server) return send(response, 404, { error: "unknown plugin" });
+    // The plugin may restart while this request is read; a call that was never sent goes to the new server.
+    const call = async (method, params) => {
+      try {
+        return await server.request(method, params);
+      } catch (error) {
+        const fresh = plugins.get(pluginName)?.servers.get(serverName);
+        if (!error.notSent || !fresh || fresh === server) throw error;
+        return fresh.request(method, params);
+      }
+    };
 
     if (route === "p" && request.method === "GET") {
-      const { tools = [] } = await server.request("tools/list", {});
+      const { tools = [] } = await call("tools/list", {});
       const tool = tools.find((candidate) => candidate.name === toolName);
       const resourceUri = resourceUriOf(tool);
       if (!tool || typeof resourceUri !== "string") return send(response, 404, { error: "unknown panel" });
@@ -535,7 +592,7 @@ const httpServer = createServer(async (request, response) => {
       const { method, params } = JSON.parse(await readBody(request));
       if (!ALLOWED_RPC_METHODS.has(method)) return send(response, 400, { error: { message: "Method not allowed" } });
       try {
-        return send(response, 200, { result: await server.request(method, params ?? {}) });
+        return send(response, 200, { result: await call(method, params ?? {}) });
       } catch (error) {
         return send(response, 200, { error: { message: error.message, ...(error.rpc ?? {}) } });
       }
@@ -558,4 +615,5 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
 }
 process.on("exit", () => {
   for (const plugin of plugins.values()) for (const server of plugin.servers.values()) server.child?.kill("SIGKILL");
+  for (const server of retiringServers) server.child?.kill("SIGKILL");
 });
