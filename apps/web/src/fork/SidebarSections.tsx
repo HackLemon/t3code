@@ -4,19 +4,13 @@
 // Keep everything in this file: upstream files only render the exports, so merges stay clean.
 import { isListedThreadLineage } from "@t3tools/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { resolveThreadActivityTimestamp } from "@t3tools/client-runtime/state/thread-sort";
 import { useNavigate } from "@tanstack/react-router";
 import { useMessages } from "gt-react";
 import { ChevronDownIcon, MessageSquareIcon } from "lucide-react";
-import { type ReactNode, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useState } from "react";
 
 import { ProjectFavicon } from "../components/ProjectFavicon";
-import {
-  resolveSidebarFolderDot,
-  resolveThreadLastVisitedAt,
-} from "../components/Sidebar.logic";
-import { sidebarFolderRowId } from "../components/sidebar/SidebarProjectFolderHeader";
 import { ThreadRowLeadingStatus } from "../components/ThreadStatusIndicators";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { useClientSettings } from "../hooks/useSettings";
@@ -26,11 +20,8 @@ import { useProjects, useVisibleThreadShells } from "../state/entities";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { formatRelativeTime } from "../timestampFormat";
 import type { SidebarThreadSummary } from "../types";
-import { useUiStateStore } from "../uiStateStore";
 
 const RECENT_LIMIT = 10;
-// A project folder lists this many threads; a row under them shows the rest.
-const FOLDER_THREAD_LIMIT = 8;
 // Steps of the user's own workflows are titled like this; they are not threads to go back to.
 const WORKFLOW_TITLE = /^\s*\[工作流\]/;
 const STORAGE_PREFIX = "t3code-fork:sidebar-section-collapsed:";
@@ -119,133 +110,6 @@ export function ProjectsSectionHeader(props: { hidden: boolean }) {
       ) : null}
       <SidebarSectionLabel label="项目" collapsed={collapsed} onToggle={toggle} />
     </>
-  );
-}
-
-// Folders opened in full. Kept only until the app reloads, so long folders start short again.
-// A new set on every change, so the compiled sidebar sees the change as a new input.
-let foldersShowingAll: ReadonlySet<string> = new Set();
-const folderListeners = new Set<() => void>();
-
-function subscribeFoldersShowingAll(listener: () => void) {
-  folderListeners.add(listener);
-  return () => {
-    folderListeners.delete(listener);
-  };
-}
-
-function toggleFolderShowingAll(projectKey: string) {
-  const next = new Set(foldersShowingAll);
-  if (next.has(projectKey)) next.delete(projectKey);
-  else next.add(projectKey);
-  foldersShowingAll = next;
-  for (const listener of folderListeners) listener();
-}
-
-/** The project folders the user opened in full. */
-export function useFoldersShowingAll(): ReadonlySet<string> {
-  return useSyncExternalStore(subscribeFoldersShowingAll, () => foldersShowingAll);
-}
-
-export interface FolderMore {
-  readonly projectKey: string;
-  /** Threads left out of the folder; empty while it shows them all. */
-  readonly hidden: readonly EnvironmentThreadShell[];
-  /** How many threads are past the limit. */
-  readonly count: number;
-  readonly showingAll: boolean;
-}
-
-/**
- * Cuts an open folder to its first threads. The open thread always stays listed, even when
- * it is further down. `more` is null when the folder is short enough to need no row.
- */
-export function limitFolderThreads(
-  projectKey: string,
-  threads: readonly EnvironmentThreadShell[],
-  routeThreadKey: string | null,
-  showingAll: ReadonlySet<string>,
-): { threads: readonly EnvironmentThreadShell[]; more: FolderMore | null } {
-  if (threads.length <= FOLDER_THREAD_LIMIT) return { threads, more: null };
-  if (showingAll.has(projectKey)) {
-    return {
-      threads,
-      more: {
-        projectKey,
-        hidden: [],
-        count: threads.length - FOLDER_THREAD_LIMIT,
-        showingAll: true,
-      },
-    };
-  }
-  const visible = threads.slice(0, FOLDER_THREAD_LIMIT);
-  const hidden: EnvironmentThreadShell[] = [];
-  for (const thread of threads.slice(FOLDER_THREAD_LIMIT)) {
-    const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
-    if (key === routeThreadKey) visible.push(thread);
-    else hidden.push(thread);
-  }
-  if (hidden.length === 0) return { threads, more: null };
-  return {
-    threads: visible,
-    more: { projectKey, hidden, count: hidden.length, showingAll: false },
-  };
-}
-
-const MORE_DOT_CLASS_NAME = {
-  attention: "bg-warning",
-  failed: "bg-error",
-  unread: "bg-success",
-  working: "bg-info",
-} as const;
-
-const MORE_DOT_LABEL = {
-  attention: "，其中有等你处理的",
-  failed: "，其中有失败的",
-  unread: "，其中有已完成未看的",
-  working: "，其中有正在运行的",
-} as const;
-
-/**
- * The row under a long folder's threads. While the rest are hidden it carries the same dot a
- * closed folder does, so a hidden thread that needs you still shows.
- */
-export function SidebarFolderMoreRow(props: { more: FolderMore }) {
-  const { projectKey, hidden, count, showingAll } = props.more;
-  const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
-  const dot = showingAll
-    ? null
-    : resolveSidebarFolderDot(
-        hidden.map((thread) => ({
-          ...thread,
-          lastVisitedAt: resolveThreadLastVisitedAt(
-            thread.lastVisitedAt,
-            localLastVisitedAtById[scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))],
-          ),
-        })),
-      );
-  return (
-    <li className="list-none" data-fork-folder-more="">
-      <button
-        type="button"
-        data-sidebar-row={`fork-folder-more:${projectKey}`}
-        data-sidebar-parent={sidebarFolderRowId(projectKey)}
-        aria-expanded={showingAll}
-        onClick={() => toggleFolderShowingAll(projectKey)}
-        className="flex h-8 w-full cursor-pointer items-center gap-1.5 rounded-md ps-9 pe-2.5 text-left text-xs text-sidebar-muted-foreground outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-      >
-        <span>{showingAll ? "收起" : `显示其余 ${count} 条`}</span>
-        {dot ? (
-          <span className={cn("size-1.5 shrink-0 rounded-full", MORE_DOT_CLASS_NAME[dot])}>
-            <span className="sr-only">{MORE_DOT_LABEL[dot]}</span>
-          </span>
-        ) : null}
-        <ChevronDownIcon
-          aria-hidden
-          className={cn("size-3 shrink-0 transition-transform", showingAll && "rotate-180")}
-        />
-      </button>
-    </li>
   );
 }
 

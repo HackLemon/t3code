@@ -82,12 +82,6 @@ leaving out workflow steps and threads titled `[工作流]`; a row shows the thr
 has one and otherwise the time it is sorted by. Its rows only open the thread; right-click
 actions stay on the rows in the project folders.
 
-An open project folder lists its first eight threads; a "显示其余 N 条" row under them shows the
-rest and then reads "收起". While the rest are hidden that row carries the dot a closed folder
-does, and the thread that is open stays listed even when it is further down. Folders opened in
-full are remembered only until the app reloads. `Sidebar.tsx` passes each folder through
-`limitFolderThreads` and renders `<SidebarFolderMoreRow />` after its threads.
-
 ### The bridge
 
 `fork/panel-bridge/bridge.mjs` serves plugins (MCP servers whose tools carry an MCP Apps page,
