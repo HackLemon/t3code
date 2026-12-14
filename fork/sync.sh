@@ -52,7 +52,7 @@ fi
 "$GIT" push origin custom
 echo "sync: done; custom is at $("$GIT" describe --tags --always custom)"
 
-# fork/auto-install.sh installs the new build once the app is quit.
+# Wake the independent launchd auto-installer so it applies the build as soon as no agent turn is active.
 built=$(awk '{ print $2 }' release/fork-build.txt 2>/dev/null || true)
 if [ "$built" = "$("$GIT" rev-parse HEAD)" ]; then
   echo "sync: release/ already holds a build of this commit"
@@ -60,3 +60,4 @@ else
   echo "sync: building custom"
   ./fork/build.sh || { echo "sync: build failed" >&2; exit 1; }
 fi
+launchctl kickstart "gui/$(id -u)/local.t3code.fork-auto-install" >/dev/null 2>&1 || true

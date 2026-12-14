@@ -17,11 +17,20 @@ After a clean sync it runs `fork/build.sh` unless `release/` already holds a bui
 ## Automatic updates
 
 A weekly T3 Code scheduled task runs `fork/sync.sh` and resolves merge conflicts. Installing
-cannot happen there: the agent runs inside the T3 background service, and installing replaces the
-app and restarts that service. `fork/auto-install.sh --enable` adds a launch agent that runs
-`fork/auto-install.sh` every five minutes instead. When `release/fork-build.txt` names a build the
-installed app does not carry, it waits until the app is quit (with one notification), then runs
-`fork/install.sh`. `--disable` removes it.
+cannot happen directly inside the T3 background service, because installing replaces the app and
+restarts that service. `fork/auto-install.sh --enable` adds an independent launch agent that checks
+every minute (and is woken immediately by `fork/sync.sh` after a build).
+
+- When `release/fork-build.txt` names a build the installed app does not carry, `fork/auto-install.sh`
+  waits until no agent turn is active (`statev2.sqlite` read-only check) and the user is not
+  actively typing in T3 Code (either another app is frontmost or idle >= 2 minutes), then gracefully
+  stops `T3 Code (Fork).app`, runs `fork/install.sh` (which updates the app and background service
+  while preserving the service's full `PATH`), and reopens the app in the background.
+- On every macOS launch of `T3 Code (Fork).app`, `apps/desktop/src/fork/StartupServiceSync.ts`
+  (called from `apps/desktop/src/app/DesktopApp.ts`) also verifies whether the `com.t3tools.t3code.service`
+  background service lags behind the app's bundled CLI version, and automatically upgrades it in
+  place without requiring any manual terminal commands.
+- `--disable` removes the auto-install launch agent.
 
 ## Building
 
@@ -34,12 +43,12 @@ bundle identifier. An unsigned build that keeps the official identifier is asked
 macOS privacy permission on every access, because the grant is tied to identifier plus signature.
 If the standalone background service (`com.t3tools.t3code.service`) is installed and behind the
 newly installed app version, `fork/install.sh` pre-caches the matching pinned runtime with `curl`
-(avoiding Node `undici` connect timeouts against GitHub release assets) and runs `service install`
-from the new app so the background server stays in sync with the bundled `t3` CLI (otherwise schema
-migrations trigger `ServerOwnsDatabaseError`). Run `fork/install.sh` from an external terminal
-after quitting the app; if invoked from inside the T3 service (`T3_BOOT_SERVICE_UNIT` set), it
-skips restarting itself and prints a reminder to run `t3 service install` externally. Set
-`T3_FORK_SKIP_SERVICE_UPDATE=1` to skip the service check.
+(avoiding Node `undici` connect timeouts against GitHub release assets), preserves the existing
+service plist's `PATH`, and runs `service install` from the new app so the background server stays
+in sync with the bundled `t3` CLI (otherwise schema migrations trigger `ServerOwnsDatabaseError`).
+If invoked from inside the T3 service (`T3_BOOT_SERVICE_UNIT` set), `fork/install.sh` kicks off
+`local.t3code.fork-auto-install` to apply the service update from outside the service automatically.
+Set `T3_FORK_SKIP_SERVICE_UPDATE=1` to skip the service check.
 
 The build takes its version from the stable tag this branch is based on. Upstream only does that
 when the tag points at HEAD and otherwise uses the manifests, which carry the previous release.

@@ -43,6 +43,7 @@ import * as DesktopRemoteUpdates from "../updates/DesktopRemoteUpdates.ts";
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
 import * as DesktopSnapShot from "../snapShot/DesktopSnapShot.ts";
 import * as DesktopWslBackend from "../wsl/DesktopWslBackend.ts";
+import * as StartupServiceSync from "../fork/StartupServiceSync.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { msg } from "gt-i18n";
@@ -342,6 +343,8 @@ const bootstrap = Effect.fn("desktop.bootstrap")(function* (backendStarted: bool
       ),
     ),
   );
+
+  yield* Effect.forkScoped(StartupServiceSync.sync);
 
   if (!settings.localEnvironmentEnabled) {
     // The backend config refreshes the launcher when the local environment runs; an update may move the app.
