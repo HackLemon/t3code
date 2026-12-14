@@ -23,7 +23,12 @@ fi
 fork_repo=$("$GIT" remote get-url origin | sed -E 's#(git@github.com:|https://github.com/)##; s#\.git$##')
 
 echo "sync: mirroring upstream main into $fork_repo"
-gh repo sync "$fork_repo" --branch main
+# GitHub's API times out now and then; a scheduled run should not fail on one blip.
+for attempt in 1 2 3; do
+  gh repo sync "$fork_repo" --branch main && break
+  [ "$attempt" -lt 3 ] || exit 1
+  sleep 20
+done
 
 "$GIT" fetch --quiet upstream main --tags
 latest=$("$GIT" tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)

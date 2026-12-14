@@ -25,6 +25,9 @@ case "${1:-}" in
     exit 0
   fi
   mkdir -p "$state_dir" "$HOME/Library/LaunchAgents"
+  # macOS refuses launchd's /bin/sh access to external volumes such as the one holding this
+  # checkout, but keeps a grant given to node (the panel bridge's runtime); start through it.
+  node_path="${T3_FORK_AUTO_INSTALL_NODE:-$(command -v node)}"
   cat > "$plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -33,7 +36,9 @@ case "${1:-}" in
   <key>Label</key><string>$label</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/bin/sh</string>
+    <string>$node_path</string>
+    <string>-e</string>
+    <string>process.exit(require("child_process").spawnSync("/bin/sh", [process.argv[1]], { stdio: "inherit" }).status ?? 1)</string>
     <string>$checkout/fork/auto-install.sh</string>
   </array>
   <key>EnvironmentVariables</key>
