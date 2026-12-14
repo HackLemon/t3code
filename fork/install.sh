@@ -33,9 +33,96 @@ plist="$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $bundle_id" "$plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName T3 Code (Fork)" "$plist" 2>/dev/null ||
   /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string T3 Code (Fork)" "$plist"
+# fork/auto-install.sh compares this with release/fork-build.txt to find builds not yet installed.
+if [ -f release/fork-build.txt ]; then cp release/fork-build.txt "$app/Contents/Resources/fork-build.txt"; fi
 # Editing Info.plist voids the ad hoc signature; sign again, inner code first.
 codesign --force --deep --sign - "$app"
 
 rm -rf "$target"
 mv "$app" "$target"
 echo "install: $(basename "$archive") installed at $target ($bundle_id)"
+
+# Pre-cache the pinned standalone runtime via curl when missing: Node's built-in undici fetch
+# frequently times out against release-assets.githubusercontent.com under local proxies/TUNs,
+# whereas curl succeeds and `t3 service install` reuses the cached, validated runtime directly.
+prefetch_pinned_runtime() {
+  _t3_home="$1"
+  _version="$2"
+  _versions_dir="$_t3_home/runtime/versions"
+  _target_dir="$_versions_dir/$_version"
+  if [ -f "$_target_dir/.install-complete" ] &&
+    [ "$(cat "$_target_dir/.install-complete" 2>/dev/null || true)" = "$_version" ] &&
+    [ -x "$_target_dir/t3" ]; then
+    return 0
+  fi
+  case "$(uname -m)" in
+    arm64) _arch="arm64" ;;
+    x86_64) _arch="x64" ;;
+    *) return 1 ;;
+  esac
+  _archive_name="t3-${_version}-darwin-${_arch}.tar.gz"
+  _base_url="${T3CODE_RELEASE_BASE_URL:-https://github.com/pingdotgg/t3code/releases/download}/v${_version}"
+  mkdir -p "$_versions_dir"
+  _work_dir=$(mktemp -d "$_versions_dir/.staging-XXXXXX")
+  if ! (
+    set -eu
+    curl -fsSL --retry 3 --connect-timeout 20 --max-time 60 \
+      "${_base_url}/SHA256SUMS" -o "${_work_dir}/SHA256SUMS"
+    _expected=$(awk -v f="$_archive_name" '$2 == f { print $1; exit }' "${_work_dir}/SHA256SUMS")
+    [ -n "$_expected" ]
+    echo "install: downloading pinned runtime ${_archive_name} via curl..."
+    curl -fSL --retry 3 --connect-timeout 20 --max-time 300 \
+      "${_base_url}/${_archive_name}" -o "${_work_dir}/${_archive_name}"
+    _actual=$(shasum -a 256 "${_work_dir}/${_archive_name}" | awk '{ print $1 }')
+    [ "$_actual" = "$_expected" ]
+    mkdir -p "${_work_dir}/out"
+    tar -xf "${_work_dir}/${_archive_name}" -C "${_work_dir}/out" --strip-components=1
+    _reported=$("${_work_dir}/out/t3" --version)
+    case "$_reported" in
+      *"v${_version}") ;;
+      *) exit 1 ;;
+    esac
+    printf '%s\n' "$_version" > "${_work_dir}/out/.install-complete"
+    chmod 700 "${_work_dir}/out"
+    rm -rf "$_target_dir"
+    mv "${_work_dir}/out" "$_target_dir"
+  ); then
+    rm -rf "$_work_dir"
+    return 1
+  fi
+  rm -rf "$_work_dir"
+}
+
+# Keep the standalone launchd background service (if installed) on the same version as the
+# newly installed app, otherwise the newer bundled CLI hits ServerOwnsDatabaseError against an
+# older running server when schema migrations exist.
+service_plist="$HOME/Library/LaunchAgents/com.t3tools.t3code.service.plist"
+if [ -f "$service_plist" ] && [ "${T3_FORK_SKIP_SERVICE_UPDATE:-0}" != "1" ]; then
+  exec_name=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$target/Contents/Info.plist" 2>/dev/null || true)
+  app_version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$target/Contents/Info.plist" 2>/dev/null || true)
+  app_bin="$target/Contents/MacOS/$exec_name"
+  app_asar="$target/Contents/Resources/app.asar"
+  cli_entry="$app_asar/apps/server/dist/bin.mjs"
+  if [ -n "$exec_name" ] && [ -x "$app_bin" ] && [ -f "$app_asar" ]; then
+    t3_home="${T3CODE_HOME:-$HOME/.t3}"
+    service_status=$(
+      T3CODE_HOME="$t3_home" ELECTRON_RUN_AS_NODE=1 "$app_bin" "$cli_entry" service status 2>&1 || true
+    )
+    if printf '%s\n' "$service_status" | grep -q "Status: needs an update or repair"; then
+      if [ -n "${T3_BOOT_SERVICE_UNIT:-}" ]; then
+        echo "install: warning: background service needs update to match this build, but install.sh is running inside the T3 service." >&2
+        echo "install: run \`t3 service install\` from an external terminal to update and restart the service." >&2
+      else
+        echo "install: updating T3 Code background service to match installed app..."
+        if [ -n "$app_version" ]; then
+          prefetch_pinned_runtime "$t3_home" "$app_version" ||
+            echo "install: note: curl prefetch skipped; falling back to t3's own downloader." >&2
+        fi
+        if ! T3CODE_HOME="$t3_home" ELECTRON_RUN_AS_NODE=1 "$app_bin" "$cli_entry" service install; then
+          echo "install: app installed, but updating the background service failed; run \`t3 service install\` manually once resolved." >&2
+          exit 1
+        fi
+      fi
+    fi
+  fi
+fi

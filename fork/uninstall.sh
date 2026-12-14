@@ -12,6 +12,7 @@ if pgrep -f "$target/Contents/MacOS/" >/dev/null 2>&1; then
   exit 1
 fi
 
+./fork/auto-install.sh --disable
 # Stopping the agent ends the bridge, and the bridge ends its plugins' servers as it exits.
 ./fork/panel-bridge/install-launch-agent.sh --remove
 # A bridge started by hand is not the agent's; end it too.

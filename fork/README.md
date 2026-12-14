@@ -12,6 +12,16 @@ files only import from them, which keeps upstream merges conflict-free.
 
 `fork/sync.sh` updates both: it mirrors `main`, then merges the newest stable tag into `custom`
 and pushes. It exits 2 and leaves the conflict in place when the merge does not apply cleanly.
+After a clean sync it runs `fork/build.sh` unless `release/` already holds a build of `custom`.
+
+## Automatic updates
+
+A weekly T3 Code scheduled task runs `fork/sync.sh` and resolves merge conflicts. Installing
+cannot happen there: the agent runs inside the T3 background service, and installing replaces the
+app and restarts that service. `fork/auto-install.sh --enable` adds a launch agent that runs
+`fork/auto-install.sh` every five minutes instead. When `release/fork-build.txt` names a build the
+installed app does not carry, it waits until the app is quit (with one notification), then runs
+`fork/install.sh`. `--disable` removes it.
 
 ## Building
 
@@ -22,6 +32,14 @@ the Apple Speech helper from an installed official build of the same version.
 `fork/install.sh` installs that build beside this checkout as `T3 Code (Fork).app` under its own
 bundle identifier. An unsigned build that keeps the official identifier is asked for the same
 macOS privacy permission on every access, because the grant is tied to identifier plus signature.
+If the standalone background service (`com.t3tools.t3code.service`) is installed and behind the
+newly installed app version, `fork/install.sh` pre-caches the matching pinned runtime with `curl`
+(avoiding Node `undici` connect timeouts against GitHub release assets) and runs `service install`
+from the new app so the background server stays in sync with the bundled `t3` CLI (otherwise schema
+migrations trigger `ServerOwnsDatabaseError`). Run `fork/install.sh` from an external terminal
+after quitting the app; if invoked from inside the T3 service (`T3_BOOT_SERVICE_UNIT` set), it
+skips restarting itself and prints a reminder to run `t3 service install` externally. Set
+`T3_FORK_SKIP_SERVICE_UPDATE=1` to skip the service check.
 
 The build takes its version from the stable tag this branch is based on. Upstream only does that
 when the tag points at HEAD and otherwise uses the manifests, which carry the previous release.

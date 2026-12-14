@@ -4,8 +4,10 @@
 #   main    mirrors upstream main and is never edited here.
 #   custom  is the newest upstream stable release (vX.Y.Z) plus this fork's additions.
 #
-# Exit codes: 0 up to date or merged cleanly, 2 merge conflict left in the working tree,
-# 1 anything else.
+# After a clean sync it builds custom when release/ does not already hold a build of it.
+#
+# Exit codes: 0 up to date or merged cleanly (and built), 2 merge conflict left in the working
+# tree, 1 anything else.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -44,3 +46,12 @@ fi
 
 "$GIT" push origin custom
 echo "sync: done; custom is at $("$GIT" describe --tags --always custom)"
+
+# fork/auto-install.sh installs the new build once the app is quit.
+built=$(awk '{ print $2 }' release/fork-build.txt 2>/dev/null || true)
+if [ "$built" = "$("$GIT" rev-parse HEAD)" ]; then
+  echo "sync: release/ already holds a build of this commit"
+else
+  echo "sync: building custom"
+  ./fork/build.sh || { echo "sync: build failed" >&2; exit 1; }
+fi

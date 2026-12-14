@@ -34,7 +34,14 @@ base_tag=$(/usr/bin/git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]
 export T3CODE_DESKTOP_VERSION="${T3CODE_DESKTOP_VERSION:-${base_tag#v}}"
 echo "build: version $T3CODE_DESKTOP_VERSION"
 
+# fork/auto-install.sh installs a build once this marker names it; drop it while building so a
+# half-written archive is never picked up.
+marker=release/fork-build.txt
+rm -f "$marker"
+commit=$(git rev-parse HEAD)
+
 node_version=$(sed -n 's/.*"node": *"\([^"]*\)".*/\1/p' package.json | head -1)
 fnm install "$node_version" >/dev/null
 fnm exec --using="$node_version" -- corepack pnpm install --frozen-lockfile
-exec fnm exec --using="$node_version" -- corepack pnpm dist:desktop:dmg:arm64
+fnm exec --using="$node_version" -- corepack pnpm dist:desktop:dmg:arm64
+printf '%s %s\n' "$T3CODE_DESKTOP_VERSION" "$commit" > "$marker"
