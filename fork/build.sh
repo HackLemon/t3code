@@ -10,19 +10,28 @@ export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.95.0}"
 # No update feed: the official updater would replace this build with an upstream release.
 unset GITHUB_REPOSITORY T3CODE_DESKTOP_UPDATE_REPOSITORY
 
-# Without Xcode 26, take the Apple Speech helper from an installed official build.
+# Without Xcode 26, take the Apple Speech helper from an installed app: an official build, or else
+# this fork's own.
 if ! xcodebuild -version >/dev/null 2>&1; then
   # Looked for beside this checkout and in /Applications; set T3_FORK_APPLE_SPEECH_HELPER to override.
-  official_helper="${T3_FORK_APPLE_SPEECH_HELPER:-}"
+  helper="${T3_FORK_APPLE_SPEECH_HELPER:-}"
   for app_dir in "$PWD/.." /Applications; do
     candidate="$app_dir/T3 Code (Beta).app/Contents/Resources/apple-speech/t3-apple-speech"
-    if [ -z "$official_helper" ] && [ -x "$candidate" ]; then official_helper=$candidate; fi
+    if [ -z "$helper" ] && [ -x "$candidate" ]; then helper=$candidate; fi
   done
-  if [ ! -x "$official_helper" ]; then
-    echo "build: no Xcode and no official Apple Speech helper found" >&2
+  if [ -z "$helper" ]; then
+    # The fork's copy is passed from build to build, so it fits only while its source is unchanged.
+    fork_resources="${T3_FORK_INSTALL_PATH:-$PWD/../T3 Code (Fork).app}/Contents/Resources"
+    fork_commit=$(awk '{ print $2 }' "$fork_resources/fork-build.txt" 2>/dev/null || true)
+    if git diff --quiet "$fork_commit" HEAD -- native/apple-speech 2>/dev/null; then
+      helper="$fork_resources/apple-speech/t3-apple-speech"
+    fi
+  fi
+  if [ ! -x "$helper" ]; then
+    echo "build: no Xcode, and no installed app has an Apple Speech helper matching this source" >&2
     exit 1
   fi
-  export T3_FORK_APPLE_SPEECH_HELPER="$official_helper"
+  export T3_FORK_APPLE_SPEECH_HELPER="$helper"
   export PATH="$PWD/fork/build-shims:$PATH"
 fi
 

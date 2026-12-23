@@ -36,7 +36,9 @@ every minute (and is woken immediately by `fork/sync.sh` after a build).
 
 `fork/build.sh` builds the unsigned arm64 desktop app into `release/`. It sets no update feed, so
 the app does not replace itself with an upstream release. On a machine without Xcode 26 it reuses
-the Apple Speech helper from an installed official build of the same version.
+the Apple Speech helper from an installed official build, or else from the installed
+`T3 Code (Fork).app`. The fork's copy is used only while upstream has not changed the helper's
+source; after such a change the build stops until an official build or Xcode 26 is available.
 
 `fork/install.sh` installs that build beside this checkout as `T3 Code (Fork).app` under its own
 bundle identifier. An unsigned build that keeps the official identifier is asked for the same
