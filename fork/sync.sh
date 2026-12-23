@@ -22,15 +22,19 @@ fi
 
 fork_repo=$("$GIT" remote get-url origin | sed -E 's#(git@github.com:|https://github.com/)##; s#\.git$##')
 
-echo "sync: mirroring upstream main into $fork_repo"
-# GitHub's API times out now and then; a scheduled run should not fail on one blip.
-for attempt in 1 2 3; do
-  gh repo sync "$fork_repo" --branch main && break
-  [ "$attempt" -lt 3 ] || exit 1
-  sleep 20
-done
+# GitHub times out or drops a transfer now and then; a scheduled run should not fail on one blip.
+retry() {
+  for attempt in 1 2 3; do
+    "$@" && return
+    [ "$attempt" -lt 3 ] || return 1
+    sleep 20
+  done
+}
 
-"$GIT" fetch --quiet upstream main --tags
+echo "sync: mirroring upstream main into $fork_repo"
+retry gh repo sync "$fork_repo" --branch main
+
+retry "$GIT" fetch --quiet upstream main --tags
 latest=$("$GIT" tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
 if [ -z "$latest" ]; then
   echo "sync: no stable release tag found" >&2
